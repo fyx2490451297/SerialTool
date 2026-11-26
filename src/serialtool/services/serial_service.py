@@ -1,0 +1,194 @@
+import asyncio
+from pathlib import Path
+
+import serial
+from PyQt6.QtCore import QObject, pyqtSignal
+from serial.tools import list_ports
+
+from serialtool.core.models import ConnectionState, SerialConfig, SerialToolError
+from serialtool.services.journal import SessionJournal, timestamp
+
+
+class SerialService(QObject):
+    state_changed = pyqtSignal(str)
+    data_received = pyqtSignal(str, bytes, str)
+    error_occurred = pyqtSignal(str)
+    journal_started = pyqtSignal(str)
+    recording_changed = pyqtSignal(bool)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.state = ConnectionState.DISCONNECTED
+        self.encoding = "utf-8"
+        self.recording = False
+        self._config: SerialConfig | None = None
+        self._serial: serial.SerialBase | None = None
+        self._journal = SessionJournal()
+        self._reader: asyncio.Task[None] | None = None
+        self._recovery: asyncio.Task[None] | None = None
+        self._lifecycle = asyncio.Lock()
+        self._recording_lock = asyncio.Lock()
+        self._stop = asyncio.Event()
+
+    @staticmethod
+    async def available_ports() -> list[tuple[str, str]]:
+        def enumerate_ports() -> list[tuple[str, str]]:
+            return sorted((port.device, port.description) for port in list_ports.comports())
+
+        try:
+            return await asyncio.to_thread(enumerate_ports)
+        except OSError as exc:
+            raise SerialToolError(f"串口枚举失败：{exc}") from exc
+
+    def _set_state(self, state: ConnectionState) -> None:
+        self.state = state
+        self.state_changed.emit(state.value)
+
+    async def connect(
+        self, config: SerialConfig, log_directory: Path, *, record_logs: bool = False
+    ) -> None:
+        config.validate()
+        async with self._lifecycle:
+            if self.state != ConnectionState.DISCONNECTED:
+                raise SerialToolError("请先断开当前串口。")
+            self._set_state(ConnectionState.CONNECTING)
+            try:
+                self._serial = await asyncio.to_thread(
+                    serial.Serial,
+                    config.port,
+                    baudrate=config.baudrate,
+                    bytesize=config.bytesize,
+                    parity=config.parity,
+                    stopbits=config.stopbits,
+                    rtscts=config.flow_control == "rtscts",
+                    xonxoff=config.flow_control == "xonxoff",
+                    timeout=0.05,
+                    write_timeout=2,
+                )
+                self._config = config
+                if record_logs:
+                    await self._start_recording(log_directory)
+            except (OSError, ValueError, SerialToolError) as exc:
+                await self._close_resources()
+                self._set_state(ConnectionState.DISCONNECTED)
+                raise SerialToolError(f"连接失败：{exc}") from exc
+            self._stop.clear()
+            self._set_state(ConnectionState.CONNECTED)
+            self._reader = asyncio.create_task(self._read_loop(), name="serial-reader")
+
+    async def disconnect(self) -> None:
+        async with self._lifecycle:
+            if self.state == ConnectionState.DISCONNECTED:
+                return
+            self._set_state(ConnectionState.DISCONNECTING)
+            self._stop.set()
+            if self._reader is not None:
+                await self._reader
+                self._reader = None
+            await self._close_resources()
+            self._set_state(ConnectionState.DISCONNECTED)
+
+    async def set_recording(self, enabled: bool, log_directory: Path) -> None:
+        async with self._lifecycle:
+            if self.state != ConnectionState.CONNECTED or self._stop.is_set():
+                raise SerialToolError("请先连接串口，再切换日志记录。")
+            if enabled == self.recording:
+                return
+            if enabled:
+                await self._start_recording(log_directory)
+            else:
+                await self._stop_recording()
+
+    async def _start_recording(self, log_directory: Path) -> None:
+        async with self._recording_lock:
+            if self._config is None:
+                raise SerialToolError("串口配置未就绪，无法开始日志记录。")
+            path = await self._journal.start(log_directory, self._config)
+            self.recording = True
+            self.journal_started.emit(str(path))
+            self.recording_changed.emit(True)
+
+    async def _stop_recording(self) -> None:
+        async with self._recording_lock:
+            was_recording = self.recording
+            self.recording = False
+            try:
+                await self._journal.close()
+            finally:
+                if was_recording:
+                    self.recording_changed.emit(False)
+
+    async def _record_data(self, direction: str, data: bytes, recorded_at: str) -> None:
+        async with self._recording_lock:
+            if self.recording:
+                await self._journal.record(direction, data, self.encoding, recorded_at)
+
+    async def _close_resources(self) -> None:
+        connection, self._serial = self._serial, None
+        self._config = None
+        if connection is not None:
+            try:
+                await asyncio.to_thread(connection.close)
+            except OSError as exc:
+                self.error_occurred.emit(f"关闭串口失败：{exc}")
+        try:
+            await self._stop_recording()
+        except SerialToolError as exc:
+            self.error_occurred.emit(str(exc))
+
+    async def send(self, data: bytes) -> None:
+        async with self._lifecycle:
+            if (
+                self.state != ConnectionState.CONNECTED
+                or self._serial is None
+                or self._stop.is_set()
+            ):
+                raise SerialToolError("串口未连接。")
+            if not data:
+                raise SerialToolError("发送内容不能为空。")
+            written = 0
+            try:
+                while written < len(data):
+                    count = await asyncio.to_thread(self._serial.write, data[written:])
+                    if not count:
+                        raise SerialToolError("串口写入未取得进展。")
+                    chunk = data[written : written + count]
+                    written += count
+                    recorded_at = timestamp()
+                    await self._record_data("TX", chunk, recorded_at)
+                    self.data_received.emit("TX", chunk, recorded_at)
+            except (OSError, ValueError, SerialToolError) as exc:
+                self._schedule_disconnect()
+                raise SerialToolError(
+                    f"发送失败（已确认写入 {written}/{len(data)} 字节）：{exc}。"
+                    "写入超时时设备可能已收到部分数据，请勿盲目重发。"
+                ) from exc
+
+    async def _read_loop(self) -> None:
+        connection = self._serial
+        if connection is None:
+            return
+        try:
+            while not self._stop.is_set():
+                data = await asyncio.to_thread(self._read_chunk, connection)
+                if data:
+                    recorded_at = timestamp()
+                    await self._record_data("RX", data, recorded_at)
+                    self.data_received.emit("RX", data, recorded_at)
+        except (OSError, ValueError, SerialToolError) as exc:
+            self.error_occurred.emit(f"接收中断：{exc}")
+            self._schedule_disconnect()
+
+    @staticmethod
+    def _read_chunk(connection: serial.SerialBase) -> bytes:
+        return connection.read(min(max(connection.in_waiting, 1), 65536))
+
+    def _schedule_disconnect(self) -> None:
+        self._stop.set()
+        if self._recovery is None or self._recovery.done():
+            self._recovery = asyncio.create_task(self.disconnect(), name="serial-recovery")
+
+    async def shutdown(self) -> None:
+        await self.disconnect()
+        if self._recovery is not None:
+            await self._recovery
