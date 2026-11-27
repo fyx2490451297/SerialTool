@@ -67,7 +67,7 @@ def make_combo(items: list[tuple[str, str]]) -> QComboBox:
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("SerialTool · 串口助手")
+        self.setWindowTitle("SerialTool")
         self.setFixedSize(1220, 820)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
         self.setStyleSheet(STYLESHEET)
@@ -104,14 +104,10 @@ class MainWindow(QMainWindow):
         root = QWidget()
         layout = QVBoxLayout(root)
         layout.setContentsMargins(22, 20, 22, 14)
-        layout.setSpacing(18)
+        layout.setSpacing(12)
         header = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.addWidget(make_label("SERIAL TOOL", "title"))
-        titles.addWidget(make_label("异步串口监视器  /  可选日志记录与等级着色", "subtitle"))
-        header.addLayout(titles)
         header.addStretch()
-        self.badge = make_label("未连接", "badge")
+        self.badge = make_label("Disconnected", "badge")
         self.badge.setFixedHeight(34)
         header.addWidget(self.badge)
         layout.addLayout(header)
@@ -131,9 +127,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(splitter, 1)
         self.setCentralWidget(root)
         self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().showMessage("就绪 · 下拉选择串口后连接")
+        self.statusBar().showMessage("Ready · select a port, then connect")
 
-        shortcut = QAction("发送", self)
+        shortcut = QAction("Send", self)
         shortcut.setShortcut(QKeySequence("Ctrl+Return"))
         shortcut.triggered.connect(self._request_send)
         self.addAction(shortcut)
@@ -144,7 +140,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(14)
-        layout.addWidget(make_label("连接配置", "section"))
+        layout.addWidget(make_label("Connection", "section"))
 
         port_row = QHBoxLayout()
         self.port_combo = QComboBox()
@@ -153,14 +149,14 @@ class MainWindow(QMainWindow):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.port_combo.setMinimumContentsLength(10)
-        self.port_combo.setToolTip("下拉选择可用串口")
-        self.port_combo.setPlaceholderText("请选择串口")
+        self.port_combo.setToolTip("Select an available serial port")
+        self.port_combo.setPlaceholderText("Select a port")
         self.port_combo.setMaxVisibleItems(12)
-        self.refresh_button = QPushButton("刷新")
+        self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(lambda: self._spawn(self._refresh_ports()))
         port_row.addWidget(self.port_combo, 1)
         port_row.addWidget(self.refresh_button)
-        layout.addWidget(make_label("串口", "muted"))
+        layout.addWidget(make_label("Port", "muted"))
         layout.addLayout(port_row)
 
         self.baud_combo = QComboBox()
@@ -169,8 +165,8 @@ class MainWindow(QMainWindow):
         self.baud_combo.setCurrentText("115200")
         self.baud_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.baud_combo.lineEdit().setValidator(QIntValidator(1, 2_147_483_647, self))
-        self.baud_combo.setToolTip("可选择预设，也可直接输入任意正整数；实际支持取决于驱动")
-        layout.addWidget(make_label("波特率 · 支持手动输入", "muted"))
+        self.baud_combo.setToolTip("Pick a preset or type any positive integer; actual support depends on the driver")
+        layout.addWidget(make_label("Baud rate (custom allowed)", "muted"))
         layout.addWidget(self.baud_combo)
 
         form = QFormLayout()
@@ -178,27 +174,27 @@ class MainWindow(QMainWindow):
         self.data_bits = make_combo([(str(size), str(size)) for size in (8, 7, 6, 5)])
         self.parity = make_combo(
             [
-                ("无 None", "N"),
-                ("偶 Even", "E"),
-                ("奇 Odd", "O"),
-                ("标记 Mark", "M"),
-                ("空格 Space", "S"),
+                ("None", "N"),
+                ("Even", "E"),
+                ("Odd", "O"),
+                ("Mark", "M"),
+                ("Space", "S"),
             ]
         )
         self.stop_bits = make_combo([("1", "1"), ("1.5", "1.5"), ("2", "2")])
         self.flow_control = make_combo(
             [
-                ("无", "none"),
-                ("硬件 RTS/CTS", "rtscts"),
-                ("软件 XON/XOFF", "xonxoff"),
+                ("None", "none"),
+                ("Hardware RTS/CTS", "rtscts"),
+                ("Software XON/XOFF", "xonxoff"),
             ]
         )
-        form.addRow("数据位", self.data_bits)
-        form.addRow("校验位", self.parity)
-        form.addRow("停止位", self.stop_bits)
-        form.addRow("流控", self.flow_control)
+        form.addRow("Data bits", self.data_bits)
+        form.addRow("Parity", self.parity)
+        form.addRow("Stop bits", self.stop_bits)
+        form.addRow("Flow control", self.flow_control)
         layout.addLayout(form)
-        self.connect_button = QPushButton("连接串口")
+        self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primary")
         self.connect_button.setMinimumHeight(42)
         self.connect_button.clicked.connect(lambda: self._spawn(self._toggle_connection()))
@@ -214,17 +210,17 @@ class MainWindow(QMainWindow):
         ]
 
         layout.addSpacing(8)
-        layout.addWidget(make_label("会话日志", "section"))
-        self.recording_checkbox = QCheckBox("记录日志")
-        self.recording_checkbox.setToolTip("默认关闭；连接期间也可随时开启或停止，不补录旧数据")
+        layout.addWidget(make_label("Session log", "section"))
+        self.recording_checkbox = QCheckBox("Record log")
+        self.recording_checkbox.setToolTip("Off by default; can be toggled while connected, old data is not backfilled")
         self.recording_checkbox.toggled.connect(self._request_recording)
         layout.addWidget(self.recording_checkbox)
-        hint = make_label("仅开启时记录 TX/RX 原始数据。\n每次开启创建新的 JSONL 文件。", "muted")
+        hint = make_label("Raw TX/RX data is recorded only while enabled.\nEach start creates a new JSONL file.", "muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.recording_status = make_label("未开启记录", "muted")
+        self.recording_status = make_label("Recording off", "muted")
         layout.addWidget(self.recording_status)
-        self.log_label = make_label("尚无日志文件", "muted")
+        self.log_label = make_label("No log file yet", "muted")
         self.log_label.setWordWrap(True)
         self.log_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -235,9 +231,9 @@ class MainWindow(QMainWindow):
         self.directory_label.setToolTip(str(self.log_directory))
         layout.addWidget(self.directory_label)
         log_buttons = QHBoxLayout()
-        self.choose_directory_button = QPushButton("选择目录")
+        self.choose_directory_button = QPushButton("Choose folder")
         self.choose_directory_button.clicked.connect(self._choose_log_directory)
-        open_directory = QPushButton("打开目录")
+        open_directory = QPushButton("Open folder")
         open_directory.clicked.connect(lambda: self._spawn(self._open_log_directory()))
         log_buttons.addWidget(self.choose_directory_button)
         log_buttons.addWidget(open_directory)
@@ -253,7 +249,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(make_label("串口监视器", "section"))
+        top.addWidget(make_label("Serial monitor", "section"))
         top.addStretch()
         self.rx_label = make_label("RX  0 B", "metric")
         self.tx_label = make_label("TX  0 B", "metric")
@@ -266,30 +262,30 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         toolbar = QHBoxLayout()
-        self.display_mode = make_combo([("文本", "text"), ("HEX", "hex")])
-        self.display_mode.setToolTip("接收和发送回显的显示格式；切换不改变原始日志")
+        self.display_mode = make_combo([("Text", "text"), ("HEX", "hex")])
+        self.display_mode.setToolTip("Display format for RX and TX echo; does not alter the raw log")
         self.display_mode.currentIndexChanged.connect(self._reset_decoders)
         self.encoding_combo = QComboBox()
         self.encoding_combo.addItems(list(ENCODINGS))
-        self.encoding_combo.setToolTip("文本接收、发送和日志的解码方式")
+        self.encoding_combo.setToolTip("Encoding for text RX, TX and logs")
         self.encoding_combo.currentTextChanged.connect(self._encoding_changed)
-        self.timestamps = QCheckBox("时间戳")
+        self.timestamps = QCheckBox("Timestamps")
         self.timestamps.setChecked(True)
-        self.autoscroll = QCheckBox("滚动")
+        self.autoscroll = QCheckBox("Auto-scroll")
         self.autoscroll.setChecked(True)
-        self.wrap = QCheckBox("换行")
+        self.wrap = QCheckBox("Wrap")
         self.wrap.setChecked(True)
         self.wrap.toggled.connect(self._set_wrap)
-        self.pause = QCheckBox("暂停显示")
-        self.pause.setToolTip("暂停期间不缓存屏幕内容，已开启的日志记录不受影响")
+        self.pause = QCheckBox("Pause display")
+        self.pause.setToolTip("Screen output is not buffered while paused; active logging is unaffected")
         self.pause.toggled.connect(self._pause_changed)
         for widget in (self.display_mode, self.encoding_combo):
             toolbar.addWidget(widget)
         toolbar.addStretch()
-        clear_button = QPushButton("清屏")
+        clear_button = QPushButton("Clear")
         clear_button.clicked.connect(self._clear_terminal)
-        export_button = QPushButton("导出")
-        export_button.setToolTip("导出当前屏幕为 TXT；完整原始日志已自动保存")
+        export_button = QPushButton("Export")
+        export_button.setToolTip("Export the current view as TXT; the full raw log is saved automatically")
         export_button.clicked.connect(self._export_view)
         toolbar.addWidget(clear_button)
         toolbar.addWidget(export_button)
@@ -307,35 +303,35 @@ class MainWindow(QMainWindow):
         self.terminal.setUndoRedoEnabled(False)
         self._log_highlighter = LogHighlighter(self.terminal.document())
         self.terminal.setPlaceholderText(
-            "等待串口连接…\n\n"
-            "1. 选择串口与波特率，然后点击「连接串口」\n"
-            "2. 在下方输入内容，使用 Ctrl+Enter 发送\n"
-            "3. 如需保存日志，请勾选左侧「记录日志」\n\n"
-            "没有设备？请检查驱动、USB 线和设备管理器，然后刷新串口列表。"
+            "Waiting for a serial connection...\n\n"
+            "1. Select a port and baud rate, then click \"Connect\"\n"
+            "2. Type below and press Ctrl+Enter to send\n"
+            "3. To save logs, tick \"Record log\" on the left\n\n"
+            "No device? Check the driver, USB cable and Device Manager, then refresh."
         )
         layout.addWidget(self.terminal, 1)
 
-        layout.addWidget(make_label("发送数据", "section"))
+        layout.addWidget(make_label("Send data", "section"))
         self.send_editor = QPlainTextEdit()
-        self.send_editor.setPlaceholderText("输入文本，或在 HEX 模式输入 01 A0 FF …")
+        self.send_editor.setPlaceholderText("Enter text, or in HEX mode e.g. 01 A0 FF ...")
         self.send_editor.setMinimumHeight(72)
         self.send_editor.setMaximumHeight(110)
         self.send_editor.setFont(QFont("Consolas", 11))
         layout.addWidget(self.send_editor)
         send_row = QHBoxLayout()
-        self.send_mode = make_combo([("文本发送", "text"), ("HEX 发送", "hex")])
+        self.send_mode = make_combo([("Send text", "text"), ("Send HEX", "hex")])
         self.line_ending = make_combo(
             [
-                ("不追加", "none"),
+                ("No ending", "none"),
                 ("LF  \\n", "lf"),
                 ("CRLF  \\r\\n", "crlf"),
                 ("CR  \\r", "cr"),
             ]
         )
         self.line_ending.setCurrentIndex(1)
-        self.line_ending.setToolTip("文本和 HEX 模式都会追加所选行结束符")
-        self.clear_after_send = QCheckBox("发送后清空")
-        self.send_button = QPushButton("发送  Ctrl+Enter")
+        self.line_ending.setToolTip("The selected line ending is appended in both text and HEX modes")
+        self.clear_after_send = QCheckBox("Clear after send")
+        self.send_button = QPushButton("Send  Ctrl+Enter")
         self.send_button.setObjectName("primary")
         self.send_button.clicked.connect(self._request_send)
         send_row.addWidget(self.send_mode)
@@ -367,7 +363,7 @@ class MainWindow(QMainWindow):
                 "Unhandled UI task error",
                 exc_info=(type(error), error, error.__traceback__),
             )
-            self._report_error(f"内部错误：{error}")
+            self._report_error(f"Internal error: {error}")
 
     async def _refresh_ports(self) -> None:
         self.refresh_button.setEnabled(False)
@@ -383,12 +379,12 @@ class MainWindow(QMainWindow):
                 if index >= 0:
                     self.port_combo.setCurrentIndex(index)
                 else:
-                    self.port_combo.addItem(f"{current} — 未检测到", current)
+                    self.port_combo.addItem(f"{current} — not detected", current)
                     self.port_combo.setCurrentIndex(self.port_combo.count() - 1)
             self.statusBar().showMessage(
-                f"发现 {len(ports)} 个串口 · 下拉选择设备后连接"
+                f"Found {len(ports)} port(s) · select one, then connect"
                 if ports
-                else "未发现串口 · 请连接设备并检查驱动，然后刷新"
+                else "No ports found · connect a device, check the driver, then refresh"
             )
         finally:
             self.refresh_button.setEnabled(
@@ -406,7 +402,7 @@ class MainWindow(QMainWindow):
         try:
             baudrate = int(self.baud_combo.currentText().strip())
         except ValueError as exc:
-            raise SerialToolError("请输入有效的整数波特率。") from exc
+            raise SerialToolError("Enter a valid integer baud rate.") from exc
         config = SerialConfig(
             port=self._selected_port(),
             baudrate=baudrate,
@@ -432,10 +428,10 @@ class MainWindow(QMainWindow):
         connected = state == ConnectionState.CONNECTED
         disconnected = state == ConnectionState.DISCONNECTED
         labels = {
-            ConnectionState.DISCONNECTED: "未连接",
-            ConnectionState.CONNECTING: "连接中…",
-            ConnectionState.CONNECTED: "已连接",
-            ConnectionState.DISCONNECTING: "断开中…",
+            ConnectionState.DISCONNECTED: "Disconnected",
+            ConnectionState.CONNECTING: "Connecting...",
+            ConnectionState.CONNECTED: "Connected",
+            ConnectionState.DISCONNECTING: "Disconnecting...",
         }
         self.badge.setText(labels[state])
         self.badge.setStyleSheet("color: #64d8c5; border-color: #397e72;" if connected else "")
@@ -443,7 +439,7 @@ class MainWindow(QMainWindow):
             control.setEnabled(disconnected and not self._closing)
         self._update_recording_ui()
         self.connect_button.setEnabled((connected or disconnected) and not self._closing)
-        self.connect_button.setText("断开连接" if connected else "连接串口")
+        self.connect_button.setText("Disconnect" if connected else "Connect")
         self.connect_button.setObjectName("danger" if connected else "primary")
         self.connect_button.style().unpolish(self.connect_button)
         self.connect_button.style().polish(self.connect_button)
@@ -453,7 +449,7 @@ class MainWindow(QMainWindow):
             self._update_counters()
             self._reset_decoders()
             self._append_system(
-                f"已连接 {self._selected_port()} @ {self.baud_combo.currentText()} baud"
+                f"Connected to {self._selected_port()} @ {self.baud_combo.currentText()} baud"
             )
         elif disconnected:
             if self.display_mode.currentData() == "text" and not self.pause.isChecked():
@@ -572,7 +568,7 @@ class MainWindow(QMainWindow):
     def _report_error(self, message: str) -> None:
         self._on_service_error(message)
         if not self._closing:
-            QMessageBox.warning(self, "操作失败", message)
+            QMessageBox.warning(self, "Operation failed", message)
 
     def _update_counters(self) -> None:
         self.rx_label.setText(f"RX  {self._rx_bytes:,} B")
@@ -601,10 +597,10 @@ class MainWindow(QMainWindow):
     def _pause_changed(self, paused: bool) -> None:
         self._reset_decoders()
         if paused:
-            suffix = "日志仍在记录" if self.service.recording else "日志记录未开启"
-            self._append_system(f"显示已暂停，{suffix}")
+            suffix = "logging continues" if self.service.recording else "logging is off"
+            self._append_system(f"Display paused, {suffix}")
         else:
-            self._append_system("显示已恢复")
+            self._append_system("Display resumed")
 
     def _clear_terminal(self) -> None:
         self.terminal.clear()
@@ -614,7 +610,7 @@ class MainWindow(QMainWindow):
         self._log_path = Path(path)
         self.log_label.setText(self._log_path.name)
         self.log_label.setToolTip(path)
-        self._append_system(f"日志：{path}")
+        self._append_system(f"Log: {path}")
 
     def _request_recording(self, enabled: bool) -> None:
         if self.service.state == ConnectionState.CONNECTED:
@@ -642,16 +638,16 @@ class MainWindow(QMainWindow):
         self.recording_checkbox.setEnabled(ready)
         self.choose_directory_button.setEnabled(ready and not self.service.recording)
         if self._recording_pending:
-            self.recording_status.setText("正在切换记录…")
+            self.recording_status.setText("Switching recording...")
         elif self.service.recording:
-            self.recording_status.setText("记录中 · TX/RX")
+            self.recording_status.setText("Recording · TX/RX")
         elif self.recording_checkbox.isChecked():
-            self.recording_status.setText("已启用 · 连接后开始记录")
+            self.recording_status.setText("Enabled · recording starts on connect")
         else:
-            self.recording_status.setText("未开启记录")
+            self.recording_status.setText("Recording off")
 
     def _choose_log_directory(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "选择日志目录", str(self.log_directory))
+        path = QFileDialog.getExistingDirectory(self, "Choose log folder", str(self.log_directory))
         if path:
             self.log_directory = Path(path)
             self.directory_label.setText(path)
@@ -665,24 +661,24 @@ class MainWindow(QMainWindow):
         directory = self._log_path.parent if self._log_path else self.log_directory
         await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
-            raise SerialToolError(f"无法打开目录：{directory}")
+            raise SerialToolError(f"Cannot open folder: {directory}")
 
     def _export_view(self) -> None:
         filename, _ = QFileDialog.getSaveFileName(
-            self, "导出当前显示", "serial_view.txt", "文本文件 (*.txt)"
+            self, "Export current view", "serial_view.txt", "Text files (*.txt)"
         )
         if filename:
             self._spawn(self._write_export(Path(filename), self.terminal.toPlainText()))
 
     async def _write_export(self, path: Path, content: str) -> None:
         await asyncio.to_thread(path.write_text, content, encoding="utf-8")
-        self.statusBar().showMessage(f"屏幕内容已导出：{path}")
+        self.statusBar().showMessage(f"View exported: {path}")
 
     def _restore_settings(self) -> None:
         settings = self._settings
         port = settings.value("port", "", type=str)
         if port and "://" not in port:
-            self.port_combo.addItem(f"{port} — 上次使用", port)
+            self.port_combo.addItem(f"{port} — last used", port)
         self.baud_combo.setCurrentText(settings.value("baudrate", "115200", type=str))
         for key, combo in self._persisted_combos().items():
             stored = settings.value(key, combo.currentData(), type=str)
@@ -731,7 +727,7 @@ class MainWindow(QMainWindow):
             settings.setValue(key, checkbox.isChecked())
         settings.sync()
         if settings.status() != QSettings.Status.NoError:
-            raise SerialToolError("无法保存应用设置，请检查当前用户的配置存储权限。")
+            raise SerialToolError("Cannot save app settings; check the current user's config storage permissions.")
 
     def closeEvent(self, event) -> None:
         if self.finished.is_set():
