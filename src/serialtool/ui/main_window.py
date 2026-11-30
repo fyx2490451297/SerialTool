@@ -103,19 +103,14 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         root = QWidget()
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(22, 20, 22, 14)
+        layout.setContentsMargins(22, 16, 22, 12)
         layout.setSpacing(12)
-        header = QHBoxLayout()
-        header.addStretch()
-        self.badge = make_label("Disconnected", "badge")
-        self.badge.setFixedHeight(34)
-        header.addWidget(self.badge)
-        layout.addLayout(header)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         sidebar = self._build_sidebar()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setMinimumWidth(285)
         scroll.setWidget(sidebar)
         splitter.addWidget(scroll)
@@ -127,6 +122,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(splitter, 1)
         self.setCentralWidget(root)
         self.statusBar().setSizeGripEnabled(False)
+        self.badge = make_label("", "badge")
+        self.statusBar().addPermanentWidget(self.badge)
         self.statusBar().showMessage("Ready · select a port, then connect")
 
         shortcut = QAction("Send", self)
@@ -433,8 +430,9 @@ class MainWindow(QMainWindow):
             ConnectionState.CONNECTED: "Connected",
             ConnectionState.DISCONNECTING: "Disconnecting...",
         }
-        self.badge.setText(labels[state])
-        self.badge.setStyleSheet("color: #64d8c5; border-color: #397e72;" if connected else "")
+        self.badge.setText(f"●  {labels[state]}")
+        color = "#64d8c5" if connected else "#e0b45c" if not disconnected else "#7d8aa0"
+        self.badge.setStyleSheet(f"color: {color};")
         for control in self._connection_controls:
             control.setEnabled(disconnected and not self._closing)
         self._update_recording_ui()

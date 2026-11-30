@@ -22,10 +22,7 @@ QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; }
 QLabel#title { font-size: 25px; font-weight: 700; color: #f5f8ff; }
 QLabel#subtitle, QLabel#muted { color: #91a0b8; }
 QLabel#section { font-size: 14px; font-weight: 600; color: #f0f5ff; }
-QLabel#badge {
-    background: #232f43; border: 1px solid #34445c;
-    border-radius: 12px; padding: 6px 14px; color: #b3c2d9;
-}
+QLabel#badge { background: transparent; border: none; padding: 0 12px; color: #91a0b8; font-weight: 600; }
 QLabel#metric { color: #64d8c5; font-size: 16px; font-weight: 600; }
 QLineEdit, QComboBox, QPlainTextEdit {
     background: #101824; border: 1px solid #35445c;
