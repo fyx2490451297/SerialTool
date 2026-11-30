@@ -26,7 +26,7 @@ async def test_invalid_directory_refuses_session(tmp_path):
     directory = tmp_path / "not_a_directory"
     directory.write_text("occupied")
     journal = SessionJournal()
-    with pytest.raises(SerialToolError, match="无法创建日志"):
+    with pytest.raises(SerialToolError, match="Cannot create log"):
         await journal.start(directory, SerialConfig("COM3"))
     await journal.close()
 

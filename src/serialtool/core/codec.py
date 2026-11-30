@@ -8,23 +8,23 @@ LINE_ENDINGS = {"none": b"", "lf": b"\n", "crlf": b"\r\n", "cr": b"\r"}
 
 def encode_payload(text: str, mode: str, encoding: str, line_ending: str) -> bytes:
     if line_ending not in LINE_ENDINGS:
-        raise SerialToolError("不支持的行结束符。")
+        raise SerialToolError("Unsupported line ending.")
     if mode == "hex":
         compact = re.sub(r"\s+", "", text)
         if len(compact) % 2 or re.fullmatch(r"[0-9a-fA-F]*", compact) is None:
-            raise SerialToolError("HEX 必须是完整字节，例如：01 A0 FF；不接受 0x 前缀。")
+            raise SerialToolError("HEX must be whole bytes, e.g. 01 A0 FF; the 0x prefix is not accepted.")
         payload = bytes.fromhex(compact)
     elif mode == "text":
         try:
             payload = text.encode(encoding, errors="strict")
         except (UnicodeError, LookupError) as exc:
-            raise SerialToolError(f"文本不能使用 {encoding} 编码：{exc}") from exc
+            raise SerialToolError(f"Text cannot be encoded as {encoding}: {exc}") from exc
     else:
-        raise SerialToolError("不支持的发送模式。")
+        raise SerialToolError("Unsupported send mode.")
     if not payload:
-        raise SerialToolError("发送内容不能为空。")
+        raise SerialToolError("Payload cannot be empty.")
     if len(payload) > 1024 * 1024:
-        raise SerialToolError("单次发送不能超过 1 MiB，请分批发送。")
+        raise SerialToolError("A single send cannot exceed 1 MiB; send in smaller batches.")
     return payload + LINE_ENDINGS[line_ending]
 
 

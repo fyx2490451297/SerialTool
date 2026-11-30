@@ -24,7 +24,7 @@ class SessionJournal:
     async def start(self, directory: Path, config: SerialConfig) -> Path:
         async with self._lock:
             if self._file is not None:
-                raise SerialToolError("日志会话已经打开。")
+                raise SerialToolError("Log session is already open.")
             name = f"session_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}.jsonl"
             path = directory / name
             header = {
@@ -36,7 +36,7 @@ class SessionJournal:
             try:
                 await asyncio.to_thread(self._open, path, header)
             except OSError as exc:
-                raise SerialToolError(f"无法创建日志 {path}：{exc}") from exc
+                raise SerialToolError(f"Cannot create log {path}: {exc}") from exc
             self.path = path
             return path
 
@@ -63,15 +63,15 @@ class SessionJournal:
         }
         async with self._lock:
             if self._file is None:
-                raise SerialToolError("日志会话未打开。")
+                raise SerialToolError("Log session is not open.")
             try:
                 await asyncio.to_thread(self._append, record)
             except OSError as exc:
-                raise SerialToolError(f"日志写入失败 {self.path}：{exc}") from exc
+                raise SerialToolError(f"Log write failed {self.path}: {exc}") from exc
 
     def _append(self, record: dict) -> None:
         if self._file is None:
-            raise SerialToolError("日志会话未打开。")
+            raise SerialToolError("Log session is not open.")
         self._file.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._file.flush()
 
@@ -82,7 +82,7 @@ class SessionJournal:
             try:
                 await asyncio.to_thread(self._close)
             except OSError as exc:
-                raise SerialToolError(f"日志关闭失败 {self.path}：{exc}") from exc
+                raise SerialToolError(f"Log close failed {self.path}: {exc}") from exc
 
     def _close(self) -> None:
         stream, self._file = self._file, None

@@ -38,7 +38,7 @@ class SerialService(QObject):
         try:
             return await asyncio.to_thread(enumerate_ports)
         except OSError as exc:
-            raise SerialToolError(f"串口枚举失败：{exc}") from exc
+            raise SerialToolError(f"Failed to enumerate ports: {exc}") from exc
 
     def _set_state(self, state: ConnectionState) -> None:
         self.state = state
@@ -50,7 +50,7 @@ class SerialService(QObject):
         config.validate()
         async with self._lifecycle:
             if self.state != ConnectionState.DISCONNECTED:
-                raise SerialToolError("请先断开当前串口。")
+                raise SerialToolError("Disconnect the current port first.")
             self._set_state(ConnectionState.CONNECTING)
             try:
                 self._serial = await asyncio.to_thread(
@@ -71,7 +71,7 @@ class SerialService(QObject):
             except (OSError, ValueError, SerialToolError) as exc:
                 await self._close_resources()
                 self._set_state(ConnectionState.DISCONNECTED)
-                raise SerialToolError(f"连接失败：{exc}") from exc
+                raise SerialToolError(f"Connection failed: {exc}") from exc
             self._stop.clear()
             self._set_state(ConnectionState.CONNECTED)
             self._reader = asyncio.create_task(self._read_loop(), name="serial-reader")
@@ -91,7 +91,7 @@ class SerialService(QObject):
     async def set_recording(self, enabled: bool, log_directory: Path) -> None:
         async with self._lifecycle:
             if self.state != ConnectionState.CONNECTED or self._stop.is_set():
-                raise SerialToolError("请先连接串口，再切换日志记录。")
+                raise SerialToolError("Connect to a port before toggling logging.")
             if enabled == self.recording:
                 return
             if enabled:
@@ -102,7 +102,7 @@ class SerialService(QObject):
     async def _start_recording(self, log_directory: Path) -> None:
         async with self._recording_lock:
             if self._config is None:
-                raise SerialToolError("串口配置未就绪，无法开始日志记录。")
+                raise SerialToolError("Serial configuration is not ready; cannot start logging.")
             path = await self._journal.start(log_directory, self._config)
             self.recording = True
             self.journal_started.emit(str(path))
@@ -130,7 +130,7 @@ class SerialService(QObject):
             try:
                 await asyncio.to_thread(connection.close)
             except OSError as exc:
-                self.error_occurred.emit(f"关闭串口失败：{exc}")
+                self.error_occurred.emit(f"Failed to close port: {exc}")
         try:
             await self._stop_recording()
         except SerialToolError as exc:
@@ -143,15 +143,15 @@ class SerialService(QObject):
                 or self._serial is None
                 or self._stop.is_set()
             ):
-                raise SerialToolError("串口未连接。")
+                raise SerialToolError("Port is not connected.")
             if not data:
-                raise SerialToolError("发送内容不能为空。")
+                raise SerialToolError("Payload cannot be empty.")
             written = 0
             try:
                 while written < len(data):
                     count = await asyncio.to_thread(self._serial.write, data[written:])
                     if not count:
-                        raise SerialToolError("串口写入未取得进展。")
+                        raise SerialToolError("Serial write made no progress.")
                     chunk = data[written : written + count]
                     written += count
                     recorded_at = timestamp()
@@ -160,8 +160,9 @@ class SerialService(QObject):
             except (OSError, ValueError, SerialToolError) as exc:
                 self._schedule_disconnect()
                 raise SerialToolError(
-                    f"发送失败（已确认写入 {written}/{len(data)} 字节）：{exc}。"
-                    "写入超时时设备可能已收到部分数据，请勿盲目重发。"
+                    f"Send failed ({written}/{len(data)} bytes confirmed written): {exc}. "
+                    "After a write timeout the device may have received partial data; "
+                    "do not blindly resend."
                 ) from exc
 
     async def _read_loop(self) -> None:
@@ -176,7 +177,7 @@ class SerialService(QObject):
                     await self._record_data("RX", data, recorded_at)
                     self.data_received.emit("RX", data, recorded_at)
         except (OSError, ValueError, SerialToolError) as exc:
-            self.error_occurred.emit(f"接收中断：{exc}")
+            self.error_occurred.emit(f"Receive interrupted: {exc}")
             self._schedule_disconnect()
 
     @staticmethod

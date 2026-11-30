@@ -42,17 +42,17 @@ class SerialConfig:
 
     def validate(self) -> None:
         if not self.port.strip():
-            raise SerialToolError("请选择串口。")
+            raise SerialToolError("Select a serial port.")
         if not 0 < self.baudrate <= 2_147_483_647:
-            raise SerialToolError("波特率必须是 1 到 2147483647 之间的整数。")
+            raise SerialToolError("Baud rate must be an integer between 1 and 2147483647.")
         if self.bytesize not in (5, 6, 7, 8):
-            raise SerialToolError("不支持的数据位。")
+            raise SerialToolError("Unsupported data bits.")
         if self.parity not in ("N", "E", "O", "M", "S"):
-            raise SerialToolError("不支持的校验位。")
+            raise SerialToolError("Unsupported parity.")
         if self.stopbits not in (1, 1.5, 2):
-            raise SerialToolError("不支持的停止位。")
+            raise SerialToolError("Unsupported stop bits.")
         if self.flow_control not in ("none", "rtscts", "xonxoff"):
-            raise SerialToolError("不支持的流控设置。")
+            raise SerialToolError("Unsupported flow control setting.")
 
     def metadata(self) -> dict[str, str | int | float]:
         return asdict(self)

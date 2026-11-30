@@ -76,7 +76,7 @@ async def test_failed_open_and_failed_journal_release_resources(tmp_path, monkey
     monkeypatch.setattr(serial, "Serial", original_factory)
     occupied = tmp_path / "occupied"
     occupied.write_text("not a directory")
-    with pytest.raises(SerialToolError, match="无法创建日志"):
+    with pytest.raises(SerialToolError, match="Cannot create log"):
         await service.connect(SerialConfig("COM3"), occupied, record_logs=True)
     assert service._serial is None
     assert service.state == ConnectionState.DISCONNECTED
@@ -145,7 +145,7 @@ async def test_idle_disconnect_waits_for_read_and_send_requires_connection(tmp_p
     await service.disconnect()
     assert service._reader is None
     assert service._serial is None
-    with pytest.raises(SerialToolError, match="未连接"):
+    with pytest.raises(SerialToolError, match="not connected"):
         await service.send(b"test")
 
 
@@ -207,7 +207,7 @@ async def test_failed_live_logging_enable_keeps_serial_connected(tmp_path, seria
     occupied.write_text("not a directory")
     try:
         await service.connect(SerialConfig("COM3"), tmp_path)
-        with pytest.raises(SerialToolError, match="无法创建日志"):
+        with pytest.raises(SerialToolError,         match="Cannot create log"):
             await service.set_recording(True, occupied)
         assert not service.recording
         assert service.state == ConnectionState.CONNECTED
