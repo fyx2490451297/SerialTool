@@ -1,11 +1,14 @@
 import asyncio
+import ctypes
 import logging
 import sys
 
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 from qasync import QEventLoop
 
 from serialtool.ui.main_window import MainWindow
+from serialtool.ui.theme import ASSETS_DIR
 
 
 def main() -> None:
@@ -13,9 +16,12 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SerialTool.App")
     app = QApplication(sys.argv)
     app.setApplicationName("SerialTool")
     app.setOrganizationName("SerialTool")
+    app.setWindowIcon(QIcon(str(ASSETS_DIR / "app-icon.ico")))
     app.setQuitOnLastWindowClosed(False)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)

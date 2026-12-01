@@ -31,7 +31,7 @@ serialtool = "serialtool.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-serialtool = ["ui/assets/*.svg"]
+serialtool = ["ui/assets/*.svg", "ui/assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

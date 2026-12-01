@@ -22,6 +22,7 @@ exe = EXE(
     analysis.datas,
     [],
     name="SerialTool",
+    icon=str(root / "src" / "serialtool" / "ui" / "assets" / "app-icon.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)"/>
+  <rect x="12" y="12" width="232" height="116" rx="54" fill="url(#shine)"/>
+  <rect x="15" y="15" width="226" height="226" rx="51" fill="none" stroke="#93c5fd" stroke-opacity="0.35" stroke-width="3"/>
+  <!-- Subtle horizontal baseline -->
+  <line x1="44" y1="154" x2="212" y2="154" stroke="#bfdbfe" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>
+  <!-- UART / Plot waveform -->
+  <path d="M44 154 H74 L100 102 L134 190 L164 114 L186 154 H212"
+        fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- RX / TX status indicator dots -->
+  <circle cx="62" cy="58" r="9.5" fill="#34d399"/>
+  <circle cx="92" cy="58" r="9.5" fill="#fbbf24"/>
+</svg>
