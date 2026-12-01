@@ -111,6 +111,25 @@ async def exercise_log_colors(window: MainWindow) -> None:
     window._clear_terminal()
 
 
+def exercise_plot_window(window: MainWindow) -> None:
+    window.plot_button.click()
+    assert window.plot_window.isVisible()
+    window._on_data("RX", b">ch1:1.", "2026-12-01T12:00:00.000+08:00")
+    window._on_data("RX", b"25,ch2:-3.5\r\n>ch1:2.5,ch2:-1.0\n", "2026-12-01T12:00:00.100+08:00")
+    assert set(window.plot_window.canvas.series) == {"ch1", "ch2"}
+    assert list(window.plot_window.canvas.series["ch1"].points) == [(0.0, 1.25), (1.0, 2.5)]
+    assert list(window.plot_window.canvas.series["ch2"].points) == [(0.0, -3.5), (1.0, -1.0)]
+    window._toggle_theme()
+    window.plot_window.grab()
+    window._toggle_theme()
+    window.plot_window.grab()
+    window.plot_window.clear()
+    assert not window.plot_window.canvas.series
+    window.plot_window.close()
+    assert not window.plot_window.isVisible()
+    window._clear_terminal()
+
+
 async def exercise(window: MainWindow, directory: Path) -> None:
     window.show()
     await asyncio.sleep(0.1)
@@ -154,6 +173,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.port_combo.hidePopup()
     exercise_stream_display(window)
     await exercise_log_colors(window)
+    exercise_plot_window(window)
     window.log_directory = directory
     assert window.port_combo.count() == 1
     window.port_combo.setCurrentIndex(window.port_combo.findData("COM3"))

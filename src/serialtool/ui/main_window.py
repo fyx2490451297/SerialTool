@@ -41,9 +41,11 @@ from serialtool.core.models import (
     SerialConfig,
     SerialToolError,
 )
+from serialtool.core.plotter import PlotStreamParser
 from serialtool.services.journal import timestamp
 from serialtool.services.serial_service import SerialService
 from serialtool.ui.log_highlighter import LogHighlighter
+from serialtool.ui.plot_window import PlotWindow
 from serialtool.ui.theme import DEFAULT_THEME, Theme, get_theme, load_tinted_icon
 
 logger = logging.getLogger(__name__)
@@ -127,8 +129,10 @@ class MainWindow(QMainWindow):
         self.log_directory = Path(data_directory) / "logs"
         self._log_path: Path | None = None
         self._decoders = {"RX": DisplayDecoder(), "TX": DisplayDecoder()}
+        self._plot_parser = PlotStreamParser()
         self._active_text_direction: str | None = None
         self.service = SerialService(self)
+        self.plot_window = PlotWindow(self._theme, self)
         self._build_ui()
         self._restore_settings()
         self._apply_theme(self._theme.name)
@@ -376,6 +380,12 @@ class MainWindow(QMainWindow):
             toolbar.addWidget(widget)
         toolbar.addStretch()
 
+        self.plot_button = QPushButton("Plot")
+        self.plot_button.setIconSize(QSize(14, 14))
+        self.plot_button.setToolTip(
+            "Open real-time waveform plot window (parses lines like >ch1:1.2,ch2:3.4)"
+        )
+        self.plot_button.clicked.connect(self._open_plot_window)
         self.clear_button = QPushButton("Clear")
         self.clear_button.setIconSize(QSize(14, 14))
         self.clear_button.clicked.connect(self._clear_terminal)
@@ -385,6 +395,7 @@ class MainWindow(QMainWindow):
             "Export the current view as TXT; session logging is controlled by Record log"
         )
         self.export_button.clicked.connect(self._export_view)
+        toolbar.addWidget(self.plot_button)
         toolbar.addWidget(self.clear_button)
         toolbar.addWidget(self.export_button)
         layout.addLayout(toolbar)
@@ -456,8 +467,10 @@ class MainWindow(QMainWindow):
         self._log_highlighter.set_colors(self._theme.log_level_colors)
         icon_color = self._theme.icon_color
         self.refresh_button.setIcon(load_tinted_icon("refresh.svg", icon_color, 14))
+        self.plot_button.setIcon(load_tinted_icon("plot.svg", icon_color, 14))
         self.clear_button.setIcon(load_tinted_icon("clear.svg", icon_color, 14))
         self.export_button.setIcon(load_tinted_icon("export.svg", icon_color, 14))
+        self.plot_window.apply_theme(self._theme)
         self._folder_icon_label.setPixmap(
             load_tinted_icon("folder.svg", self._theme.muted_icon_color, 14).pixmap(14, 14)
         )
@@ -588,6 +601,7 @@ class MainWindow(QMainWindow):
             self._rx_bytes = self._tx_bytes = self._last_rx = 0
             self._update_counters()
             self._reset_decoders()
+            self._plot_parser.reset(self.encoding_combo.currentText())
             self._append_system(
                 f"Connected to {self._selected_port()} @ {self.baud_combo.currentText()} baud"
             )
@@ -597,6 +611,10 @@ class MainWindow(QMainWindow):
                     tail = decoder.decode(b"", final=True)
                     if tail:
                         self._append_stream(direction, tail, timestamp())
+            tail_points = self._plot_parser.flush()
+            if tail_points:
+                self.plot_window.append_points(tail_points)
+            self._plot_parser.reset(self.encoding_combo.currentText())
             self._reset_decoders()
         self.statusBar().showMessage(labels[state])
 
@@ -625,6 +643,9 @@ class MainWindow(QMainWindow):
     def _on_data(self, direction: str, data: bytes, recorded_at: str) -> None:
         if direction == "RX":
             self._rx_bytes += len(data)
+            points = self._plot_parser.feed(data)
+            if points:
+                self.plot_window.append_points(points)
         else:
             self._tx_bytes += len(data)
         self._update_counters()
@@ -718,7 +739,13 @@ class MainWindow(QMainWindow):
 
     def _encoding_changed(self, encoding: str) -> None:
         self.service.encoding = encoding
+        self._plot_parser.reset(encoding)
         self._reset_decoders()
+
+    def _open_plot_window(self) -> None:
+        self.plot_window.show()
+        self.plot_window.raise_()
+        self.plot_window.activateWindow()
 
     def _set_wrap(self, checked: bool) -> None:
         self.terminal.setLineWrapMode(
@@ -876,6 +903,7 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self._closing = True
             self._rate_timer.stop()
+            self.plot_window.force_close()
             self.centralWidget().setEnabled(False)
             task = asyncio.create_task(self._finish_close())
             task.add_done_callback(self._task_done)
