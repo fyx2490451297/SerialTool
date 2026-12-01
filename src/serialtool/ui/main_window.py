@@ -269,7 +269,8 @@ class MainWindow(QMainWindow):
             self.refresh_button,
         ]
 
-        layout.addSpacing(6)
+        layout.addSpacing(12)
+        layout.addStretch(1)
         layout.addWidget(make_divider())
         layout.addSpacing(4)
 
@@ -319,7 +320,6 @@ class MainWindow(QMainWindow):
         log_buttons.addWidget(self.choose_directory_button)
         log_buttons.addWidget(open_directory)
         layout.addLayout(log_buttons)
-        layout.addStretch()
         return card
 
     def _build_monitor(self) -> QFrame:

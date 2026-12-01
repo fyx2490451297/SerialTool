@@ -149,12 +149,12 @@ QPushButton#ghost:hover {{
 }}
 QPushButton#pill {{
     background: {pill_bg}; border: 1px solid {pill_border}; color: {pill_fg};
-    border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 500;
+    border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 500;
 }}
 QPushButton#pill:hover {{ background: {pill_hover_bg}; border-color: {border_hover}; }}
 QPushButton#pill:checked {{
     background: {pill_checked_bg}; border: 1px solid {pill_checked_border};
-    color: {pill_checked_fg}; font-weight: 600;
+    color: {pill_checked_fg};
 }}
 QPushButton#primary {{
     background: {primary_bg}; border: 1px solid {primary_bg}; color: #ffffff; font-weight: 600;
