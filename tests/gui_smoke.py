@@ -98,6 +98,16 @@ async def exercise_log_colors(window: MainWindow) -> None:
         assert ranges[0].length == block.length() - 1
         block = block.next()
     assert window.terminal.toPlainText().count("temperature high") == 1
+    window._toggle_theme()
+    await asyncio.sleep(0.01)
+    block = window.terminal.document().firstBlock()
+    for level in ("WARNING", "ERROR", "INFO"):
+        ranges = block.layout().formats()
+        assert ranges
+        assert ranges[0].format.foreground().color().name() == window._theme.log_level_colors[level]
+        block = block.next()
+    window._toggle_theme()
+    await asyncio.sleep(0.01)
     window._clear_terminal()
 
 

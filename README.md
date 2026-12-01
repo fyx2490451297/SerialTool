@@ -1,6 +1,6 @@
 # SerialTool 串口助手
 
-一个参考 VS Code Serial Monitor 工作方式的独立桌面串口工具，使用 **Python + PyQt6 + asyncio/qasync**。深色界面，配置、异步服务和界面代码分层，无需 VS Code 即可运行。
+一个参考 VS Code Serial Monitor 工作方式的独立桌面串口工具，使用 **Python + PyQt6 + asyncio/qasync**。支持浅色/深色主题切换，配置、异步服务和界面代码分层，无需 VS Code 即可运行。
 
 ## 功能
 
