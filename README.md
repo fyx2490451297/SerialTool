@@ -39,7 +39,7 @@ python test.py --skip-gui    # 仅运行 ruff check + pytest
 python test.py --skip-lint   # 仅运行 pytest + GUI 冒烟测试
 ```
 
-依赖版本范围见 `pyproject.toml`，无需另外维护 requirements 文件。
+依赖版本范围同时维护在 `pyproject.toml` 与 `requirements.txt` / `requirements-dev.txt` 中，也支持 `pip install -r requirements.txt` 或 `pip install -r requirements-dev.txt`。
 
 ## 打包为 Windows EXE
 
