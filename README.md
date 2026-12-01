@@ -33,10 +33,9 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m ruff check .
-.\.venv\Scripts\python.exe -m ruff format --check .
-.\.venv\Scripts\python.exe tests\gui_smoke.py
+python test.py               # 一键运行 ruff check + pytest + GUI 冒烟测试
+python test.py --skip-gui    # 仅运行 ruff check + pytest
+python test.py --skip-lint   # 仅运行 pytest + GUI 冒烟测试
 ```
 
 依赖版本范围见 `pyproject.toml`，无需另外维护 requirements 文件。
@@ -47,7 +46,8 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[build]"
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean SerialTool.spec
+python build.py              # 打包 dist\SerialTool.exe
+python build.py --with-tests # 先运行全部测试再打包
 ```
 
 生成的 `dist\SerialTool.exe` 为单文件桌面程序，双击运行，不需要安装 Python，也不显示控制台窗口。Qt 运行库和界面 SVG 资源已包含在 EXE 中；首次启动需要解压到临时目录。串口设备仍需安装对应驱动。
