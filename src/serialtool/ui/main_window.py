@@ -9,9 +9,9 @@ from PyQt6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
-    QFont,
     QIntValidator,
     QKeySequence,
+    QResizeEvent,
     QTextCharFormat,
     QTextCursor,
 )
@@ -27,14 +27,12 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
-    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
-from serialtool.core.codec import DisplayDecoder, encode_payload
+from serialtool.core.codec import DisplayDecoder, encode_payload, visible_controls
 from serialtool.core.models import (
     BAUD_RATES,
     ENCODINGS,
@@ -62,6 +60,30 @@ def make_combo(items: list[tuple[str, str]]) -> QComboBox:
     for label, value in items:
         combo.addItem(label, value)
     return combo
+
+
+class ElidedLabel(QLabel):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.setObjectName("muted")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_text()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_text()
+
+    def _update_text(self) -> None:
+        super().setText(
+            self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideMiddle, self.contentsRect().width()
+            )
+        )
 
 
 class MainWindow(QMainWindow):
@@ -102,24 +124,14 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         root = QWidget()
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(22, 16, 22, 12)
-        layout.setSpacing(12)
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(22, 18, 22, 20)
+        layout.setSpacing(0)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
         sidebar = self._build_sidebar()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(285)
-        scroll.setWidget(sidebar)
-        splitter.addWidget(scroll)
-        splitter.addWidget(self._build_monitor())
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([300, 880])
-        splitter.setChildrenCollapsible(False)
-        layout.addWidget(splitter, 1)
+        sidebar.setFixedWidth(294)
+        layout.addWidget(sidebar)
+        layout.addWidget(self._build_monitor(), 1)
         self.setCentralWidget(root)
         self.statusBar().setSizeGripEnabled(False)
         self.badge = make_label("", "badge")
@@ -133,13 +145,14 @@ class MainWindow(QMainWindow):
 
     def _build_sidebar(self) -> QFrame:
         card = QFrame()
-        card.setObjectName("card")
+        card.setObjectName("sidebar")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(14)
+        layout.setContentsMargins(18, 18, 20, 0)
+        layout.setSpacing(12)
         layout.addWidget(make_label("Connection", "section"))
 
         port_row = QHBoxLayout()
+        port_row.setSpacing(14)
         self.port_combo = QComboBox()
         self.port_combo.setEditable(False)
         self.port_combo.setSizeAdjustPolicy(
@@ -162,11 +175,16 @@ class MainWindow(QMainWindow):
         self.baud_combo.setCurrentText("115200")
         self.baud_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.baud_combo.lineEdit().setValidator(QIntValidator(1, 2_147_483_647, self))
-        self.baud_combo.setToolTip("Pick a preset or type any positive integer; actual support depends on the driver")
+        self.baud_combo.setToolTip(
+            "Pick a preset or type any positive integer; actual support depends on the driver"
+        )
         layout.addWidget(make_label("Baud rate (custom allowed)", "muted"))
         layout.addWidget(self.baud_combo)
 
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setHorizontalSpacing(14)
         form.setVerticalSpacing(12)
         self.data_bits = make_combo([(str(size), str(size)) for size in (8, 7, 6, 5)])
         self.parity = make_combo(
@@ -209,41 +227,43 @@ class MainWindow(QMainWindow):
         layout.addSpacing(8)
         layout.addWidget(make_label("Session log", "section"))
         self.recording_checkbox = QCheckBox("Record log")
-        self.recording_checkbox.setToolTip("Off by default; can be toggled while connected, old data is not backfilled")
+        self.recording_checkbox.setToolTip(
+            "Off by default; can be toggled while connected, old data is not backfilled"
+        )
         self.recording_checkbox.toggled.connect(self._request_recording)
         layout.addWidget(self.recording_checkbox)
-        hint = make_label("Raw TX/RX data is recorded only while enabled.\nEach start creates a new JSONL file.", "muted")
+        hint = make_label(
+            "Timestamped TX/RX text is saved while enabled.\nEach start creates a new TXT file.",
+            "muted",
+        )
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.recording_status = make_label("Recording off", "muted")
         layout.addWidget(self.recording_status)
-        self.log_label = make_label("No log file yet", "muted")
-        self.log_label.setWordWrap(True)
-        self.log_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.log_label = ElidedLabel("No log file yet")
         self.log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.log_label)
-        self.directory_label = make_label(str(self.log_directory), "muted")
-        self.directory_label.setWordWrap(True)
-        self.directory_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.directory_label.setToolTip(str(self.log_directory))
+        self.directory_label = ElidedLabel(str(self.log_directory))
         layout.addWidget(self.directory_label)
         log_buttons = QHBoxLayout()
+        log_buttons.setSpacing(14)
         self.choose_directory_button = QPushButton("Choose folder")
+        self.choose_directory_button.setObjectName("secondary")
         self.choose_directory_button.clicked.connect(self._choose_log_directory)
         open_directory = QPushButton("Open folder")
+        open_directory.setObjectName("secondary")
         open_directory.clicked.connect(lambda: self._spawn(self._open_log_directory()))
         log_buttons.addWidget(self.choose_directory_button)
         log_buttons.addWidget(open_directory)
         layout.addLayout(log_buttons)
         layout.addStretch()
-        layout.addWidget(make_label("Python + PyQt6 + asyncio", "muted"))
         return card
 
     def _build_monitor(self) -> QFrame:
         card = QFrame()
-        card.setObjectName("card")
+        card.setObjectName("monitor")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setContentsMargins(20, 18, 18, 10)
         layout.setSpacing(12)
         top = QHBoxLayout()
         top.addWidget(make_label("Serial monitor", "section"))
@@ -259,10 +279,15 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         toolbar = QHBoxLayout()
+        toolbar.setSpacing(12)
         self.display_mode = make_combo([("Text", "text"), ("HEX", "hex")])
-        self.display_mode.setToolTip("Display format for RX and TX echo; does not alter the raw log")
+        self.display_mode.setFixedWidth(80)
+        self.display_mode.setToolTip(
+            "Display format for RX and TX echo; TXT logs always contain decoded text"
+        )
         self.display_mode.currentIndexChanged.connect(self._reset_decoders)
         self.encoding_combo = QComboBox()
+        self.encoding_combo.setFixedWidth(106)
         self.encoding_combo.addItems(list(ENCODINGS))
         self.encoding_combo.setToolTip("Encoding for text RX, TX and logs")
         self.encoding_combo.currentTextChanged.connect(self._encoding_changed)
@@ -274,7 +299,9 @@ class MainWindow(QMainWindow):
         self.wrap.setChecked(True)
         self.wrap.toggled.connect(self._set_wrap)
         self.pause = QCheckBox("Pause display")
-        self.pause.setToolTip("Screen output is not buffered while paused; active logging is unaffected")
+        self.pause.setToolTip(
+            "Screen output is not buffered while paused; active logging is unaffected"
+        )
         self.pause.toggled.connect(self._pause_changed)
         for widget in (self.display_mode, self.encoding_combo):
             toolbar.addWidget(widget)
@@ -282,12 +309,15 @@ class MainWindow(QMainWindow):
         clear_button = QPushButton("Clear")
         clear_button.clicked.connect(self._clear_terminal)
         export_button = QPushButton("Export")
-        export_button.setToolTip("Export the current view as TXT; the full raw log is saved automatically")
+        export_button.setToolTip(
+            "Export the current view as TXT; session logging is controlled by Record log"
+        )
         export_button.clicked.connect(self._export_view)
         toolbar.addWidget(clear_button)
         toolbar.addWidget(export_button)
         layout.addLayout(toolbar)
         options = QHBoxLayout()
+        options.setSpacing(12)
         for widget in (self.timestamps, self.autoscroll, self.wrap, self.pause):
             options.addWidget(widget)
         options.addStretch()
@@ -301,22 +331,23 @@ class MainWindow(QMainWindow):
         self._log_highlighter = LogHighlighter(self.terminal.document())
         self.terminal.setPlaceholderText(
             "Waiting for a serial connection...\n\n"
-            "1. Select a port and baud rate, then click \"Connect\"\n"
+            '1. Select a port and baud rate, then click "Connect"\n'
             "2. Type below and press Ctrl+Enter to send\n"
-            "3. To save logs, tick \"Record log\" on the left\n\n"
+            '3. To save logs, tick "Record log" on the left\n\n'
             "No device? Check the driver, USB cable and Device Manager, then refresh."
         )
         layout.addWidget(self.terminal, 1)
 
         layout.addWidget(make_label("Send data", "section"))
         self.send_editor = QPlainTextEdit()
+        self.send_editor.setObjectName("sendEditor")
         self.send_editor.setPlaceholderText("Enter text, or in HEX mode e.g. 01 A0 FF ...")
-        self.send_editor.setMinimumHeight(72)
-        self.send_editor.setMaximumHeight(110)
-        self.send_editor.setFont(QFont("Consolas", 11))
+        self.send_editor.setFixedHeight(110)
         layout.addWidget(self.send_editor)
         send_row = QHBoxLayout()
+        send_row.setSpacing(12)
         self.send_mode = make_combo([("Send text", "text"), ("Send HEX", "hex")])
+        self.send_mode.setFixedWidth(112)
         self.line_ending = make_combo(
             [
                 ("No ending", "none"),
@@ -325,8 +356,11 @@ class MainWindow(QMainWindow):
                 ("CR  \\r", "cr"),
             ]
         )
+        self.line_ending.setFixedWidth(116)
         self.line_ending.setCurrentIndex(1)
-        self.line_ending.setToolTip("The selected line ending is appended in both text and HEX modes")
+        self.line_ending.setToolTip(
+            "The selected line ending is appended in both text and HEX modes"
+        )
         self.clear_after_send = QCheckBox("Clear after send")
         self.send_button = QPushButton("Send  Ctrl+Enter")
         self.send_button.setObjectName("primary")
@@ -495,7 +529,7 @@ class MainWindow(QMainWindow):
         else:
             text = self._decoders[direction].decode(data)
             if text:
-                self._append_stream(direction, self._visible_controls(text), recorded_at)
+                self._append_stream(direction, visible_controls(text), recorded_at)
 
     def _data_prefix(self, direction: str, recorded_at: str) -> str:
         clock = recorded_at[11:23]
@@ -522,13 +556,6 @@ class MainWindow(QMainWindow):
         self._active_text_direction = None if line_start else direction
         color = "#c8dbf5" if direction == "RX" else "#64d8c5"
         self._write_display("".join(output), color, start_record=start_record)
-
-    @staticmethod
-    def _visible_controls(text: str) -> str:
-        return "".join(
-            character if character in "\n\t" or ord(character) >= 32 else f"\\x{ord(character):02X}"
-            for character in text
-        )
 
     def _append_text(self, text: str, color: str) -> None:
         self._write_display(text, color, start_record=True)
@@ -725,7 +752,9 @@ class MainWindow(QMainWindow):
             settings.setValue(key, checkbox.isChecked())
         settings.sync()
         if settings.status() != QSettings.Status.NoError:
-            raise SerialToolError("Cannot save app settings; check the current user's config storage permissions.")
+            raise SerialToolError(
+                "Cannot save app settings; check the current user's config storage permissions."
+            )
 
     def closeEvent(self, event) -> None:
         if self.finished.is_set():

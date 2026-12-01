@@ -1,5 +1,4 @@
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,7 @@ async def wait_until(service, predicate):
         service.state_changed.disconnect(check)
 
 
-async def test_custom_baud_lossless_log_and_reconnect(tmp_path, serial_port):
+async def test_custom_baud_text_log_and_reconnect(tmp_path, serial_port):
     service = SerialService()
     events = []
     paths = []
@@ -47,14 +46,14 @@ async def test_custom_baud_lossless_log_and_reconnect(tmp_path, serial_port):
         await service.disconnect()
         assert service.state == ConnectionState.DISCONNECTED
         contents = await asyncio.to_thread(Path(paths[0]).read_text, encoding="utf-8")
-        records = [json.loads(line) for line in contents.splitlines()][1:]
+        assert Path(paths[0]).suffix == ".txt"
         for direction in ("RX", "TX"):
-            restored = b"".join(
-                bytes.fromhex(record["hex"])
-                for record in records
-                if record["direction"] == direction
+            text = "\n".join(
+                line.split(f"] {direction}  ", 1)[1]
+                for line in contents.splitlines()
+                if f"] {direction}  " in line
             )
-            assert restored == payload
+            assert text == "你好，串口！\n\\x00\ufffd"
         await service.connect(SerialConfig("COM3"), tmp_path, record_logs=True)
         assert paths[0] != paths[1]
     finally:
@@ -120,10 +119,10 @@ async def test_receive_disk_failure_stops_connection(tmp_path, monkeypatch, seri
     errors = []
     service.error_occurred.connect(errors.append)
 
-    def fail(record):
-        if record["direction"] == "RX":
+    def fail(direction, data, encoding, recorded_at):
+        if direction == "RX":
             raise OSError("disk full")
-        original_append(record)
+        original_append(direction, data, encoding, recorded_at)
 
     try:
         await service.connect(SerialConfig("COM3"), tmp_path, record_logs=True)
@@ -187,15 +186,14 @@ async def test_logging_defaults_off_and_live_switch_records_only_enabled_periods
         assert paths[0] != paths[1]
         for path, expected in zip(paths, (b"recorded", b"new file"), strict=True):
             content = await asyncio.to_thread(Path(path).read_text, encoding="utf-8")
-            records = [json.loads(line) for line in content.splitlines()][1:]
             for direction in ("RX", "TX"):
                 assert (
-                    b"".join(
-                        bytes.fromhex(record["hex"])
-                        for record in records
-                        if record["direction"] == direction
+                    "".join(
+                        line.split(f"] {direction}  ", 1)[1]
+                        for line in content.splitlines()
+                        if f"] {direction}  " in line
                     )
-                    == expected
+                    == expected.decode()
                 )
     finally:
         await service.shutdown()
@@ -207,7 +205,7 @@ async def test_failed_live_logging_enable_keeps_serial_connected(tmp_path, seria
     occupied.write_text("not a directory")
     try:
         await service.connect(SerialConfig("COM3"), tmp_path)
-        with pytest.raises(SerialToolError,         match="Cannot create log"):
+        with pytest.raises(SerialToolError, match="Cannot create log"):
             await service.set_recording(True, occupied)
         assert not service.recording
         assert service.state == ConnectionState.CONNECTED
@@ -246,7 +244,7 @@ async def test_disabling_logging_waits_for_inflight_record(tmp_path, monkeypatch
         assert not service.recording
         assert service._journal.path is not None
         contents = await asyncio.to_thread(service._journal.path.read_text, encoding="utf-8")
-        assert bytes.fromhex(json.loads(contents.splitlines()[1])["hex"]) == b"pending"
+        assert contents.endswith("] RX  pending\n")
     finally:
         release.set()
         if tasks:

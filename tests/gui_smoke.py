@@ -1,7 +1,6 @@
 """Run a real Qt/qasync application without a display or physical serial device."""
 
 import asyncio
-import json
 import os
 import sys
 import tempfile
@@ -113,6 +112,33 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert window.size() == original_size
     assert not window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
     assert not window.statusBar().isSizeGripEnabled()
+    sidebar = window.connect_button.parentWidget()
+    monitor = window.terminal.parentWidget()
+    assert sidebar.geometry().right() < monitor.geometry().left()
+    sidebar_width = sidebar.width()
+    for widget in (
+        window.port_combo,
+        window.flow_control,
+        window.connect_button,
+        window.recording_checkbox,
+        window.choose_directory_button,
+    ):
+        assert sidebar.contentsRect().contains(widget.geometry())
+    assert window.terminal.height() > window.send_editor.height()
+    directory_text = window.directory_label.toolTip()
+    long_directory = "C:\\" + "long-folder-name\\" * 30 + "logs"
+    window.directory_label.setText(long_directory)
+    await asyncio.sleep(0)
+    assert window.directory_label.toolTip() == long_directory
+    assert window.directory_label.text() != long_directory
+    assert window.directory_label.text().endswith("logs")
+    assert (
+        window.directory_label.fontMetrics().horizontalAdvance(window.directory_label.text())
+        <= window.directory_label.contentsRect().width()
+    )
+    assert sidebar.width() == sidebar_width
+    assert sidebar.contentsRect().contains(window.choose_directory_button.geometry())
+    window.directory_label.setText(directory_text)
     window.grab()
     window.port_combo.showPopup()
     window.port_combo.hidePopup()
@@ -177,15 +203,14 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.close()
     await window.finished.wait()
     assert window._log_path is not None
-    for path, expected in ((first_log, b"\x00\xa0\xff"), (window._log_path, b"\x12\x34\xab\xcd")):
+    for path, expected in (
+        (first_log, "\\x00\ufffd\ufffd"),
+        (window._log_path, "\\x124\ufffd\ufffd"),
+    ):
+        assert path.suffix == ".txt"
         content = await asyncio.to_thread(path.read_text, encoding="utf-8")
-        records = [json.loads(line) for line in content.splitlines()]
         assert (
-            b"".join(
-                bytes.fromhex(record["hex"])
-                for record in records
-                if record.get("direction") == "TX"
-            )
+            "".join(line.split("] TX  ", 1)[1] for line in content.splitlines() if "] TX  " in line)
             == expected
         )
     assert not window._tasks
