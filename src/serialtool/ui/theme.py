@@ -1,11 +1,18 @@
+import ctypes
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtCore import QDir, QRectF, Qt
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import QWidget
 
 ASSETS_DIR = Path(__file__).parent / "assets"
+
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +35,47 @@ class Theme:
     rec_ready_fg: str
     rec_off_bg: str
     rec_off_fg: str
+    titlebar_bg: str
+    titlebar_fg: str
+
+
+def _hex_to_colorref(color: str) -> int:
+    qcolor = QColor(color)
+    return qcolor.red() | (qcolor.green() << 8) | (qcolor.blue() << 16)
+
+
+def apply_window_titlebar_theme(widget: QWidget, theme: Theme) -> None:
+    """Sync the native Windows 10/11 title bar appearance with the active UI theme."""
+    if sys.platform != "win32" or QGuiApplication.platformName() != "windows":
+        return
+    hwnd = int(widget.winId())
+    if not hwnd:
+        return
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dark_mode = ctypes.c_int(1 if theme.name == "dark" else 0)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            _DWMWA_USE_IMMERSIVE_DARK_MODE,
+            ctypes.byref(dark_mode),
+            ctypes.sizeof(dark_mode),
+        )
+        caption = ctypes.c_uint32(_hex_to_colorref(theme.titlebar_bg))
+        dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            _DWMWA_CAPTION_COLOR,
+            ctypes.byref(caption),
+            ctypes.sizeof(caption),
+        )
+        text = ctypes.c_uint32(_hex_to_colorref(theme.titlebar_fg))
+        dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            _DWMWA_TEXT_COLOR,
+            ctypes.byref(text),
+            ctypes.sizeof(text),
+        )
+    except (AttributeError, OSError):
+        pass
 
 
 def _asset_url(filename: str) -> str:
@@ -276,6 +324,8 @@ LIGHT_THEME = Theme(
     rec_ready_fg="#b45309",
     rec_off_bg="#f1f5f9",
     rec_off_fg="#64748b",
+    titlebar_bg="#ffffff",
+    titlebar_fg="#0f172a",
 )
 
 DARK_THEME = Theme(
@@ -344,6 +394,8 @@ DARK_THEME = Theme(
     rec_ready_fg="#fbbf24",
     rec_off_bg="#222836",
     rec_off_fg="#8b9bb4",
+    titlebar_bg="#10141c",
+    titlebar_fg="#e2e8f0",
 )
 
 DEFAULT_THEME = "light"

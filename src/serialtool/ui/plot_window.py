@@ -29,7 +29,12 @@ from PyQt6.QtWidgets import (
 )
 
 from serialtool.core.plotter import PlotPoint
-from serialtool.ui.theme import Theme, get_theme, load_tinted_icon
+from serialtool.ui.theme import (
+    Theme,
+    apply_window_titlebar_theme,
+    get_theme,
+    load_tinted_icon,
+)
 
 LIGHT_SERIES_COLORS = (
     "#2563eb",
@@ -516,6 +521,11 @@ class PlotWindow(QWidget):
             series = self.canvas.series.get(name)
             if series is not None:
                 self._apply_legend_dot(button, series.color_index)
+        apply_window_titlebar_theme(self, theme)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._theme)
 
     def append_points(self, points: list[PlotPoint]) -> None:
         if not points:

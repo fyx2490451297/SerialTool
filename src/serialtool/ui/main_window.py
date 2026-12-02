@@ -46,7 +46,13 @@ from serialtool.services.journal import timestamp
 from serialtool.services.serial_service import SerialService
 from serialtool.ui.log_highlighter import LogHighlighter
 from serialtool.ui.plot_window import PlotWindow
-from serialtool.ui.theme import DEFAULT_THEME, Theme, get_theme, load_tinted_icon
+from serialtool.ui.theme import (
+    DEFAULT_THEME,
+    Theme,
+    apply_window_titlebar_theme,
+    get_theme,
+    load_tinted_icon,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -482,6 +488,11 @@ class MainWindow(QMainWindow):
             self.theme_button.setIcon(load_tinted_icon("sun.svg", icon_color, 14))
         self._update_badge_style(self.service.state.value)
         self._update_recording_ui()
+        apply_window_titlebar_theme(self, self._theme)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._theme)
 
     def _spawn(self, operation: Coroutine[Any, Any, None]) -> None:
         if self._closing:
