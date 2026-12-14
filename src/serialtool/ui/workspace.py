@@ -1,6 +1,5 @@
 from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtWidgets import (
-    QBoxLayout,
     QFrame,
     QHBoxLayout,
     QScrollArea,
@@ -69,14 +68,7 @@ class Workspace(QWidget):
             self.connection.theme_button.setIcon(load_tinted_icon("sun.svg", icon_color, 14))
 
     def _toggle_sidebar(self) -> None:
-        if (
-            self.monitor.commands.library.isChecked()
-            and self.width() < 936 + self.command_panel.WIDTH
-        ):
-            self.monitor.commands.library.setChecked(False)
-            self.wide_sidebar = True
-            self._narrow_sidebar = True
-        elif self.width() < 936:
+        if self.width() < 936:
             self._narrow_sidebar = not self.sidebar.isVisible()
         else:
             self.wide_sidebar = not self.sidebar.isVisible()
@@ -86,28 +78,18 @@ class Workspace(QWidget):
         narrow = self.width() < 936
         opened = self._narrow_sidebar if narrow else self.wide_sidebar
         commands_open = self.monitor.commands.library.isChecked()
-        panel_width = self.command_panel.WIDTH if commands_open else 0
-        remaining = self.width() - panel_width
-        if commands_open and remaining < 936:
-            opened = False
-        self.command_panel.setMaximumWidth(
-            self.width() if commands_open and remaining < 630 else self.command_panel.WIDTH
-        )
-        self.command_panel.setVisible(commands_open)
+        # Connection follows its own preference, independent of Commands.
+        sidebar_width = 306 if opened and not narrow else 0
+        available = self.width() - sidebar_width
+        self.command_panel.setVisible(commands_open and not (narrow and opened))
         self.monitor.sidebar_button.setChecked(opened)
         self.sidebar.setVisible(opened)
-        self.monitor.setVisible(remaining >= 630 and not (narrow and opened))
+        self.monitor.setVisible(not (narrow and opened))
         self.connection.back_button.setVisible(narrow)
         self.connection.connection_title.setVisible(not narrow)
         self.sidebar.setFixedWidth(self.width() if narrow and opened else 306)
-        width = remaining - (306 if opened and not narrow else 0)
-        compact = width < 900
-        self.monitor.monitor_title.setVisible(not compact)
-        direction = QBoxLayout.Direction
-        self.monitor.toolbar.setDirection(
-            direction.TopToBottom if compact else direction.LeftToRight
-        )
-        self.monitor.send_editor.setFixedHeight(68 if self.height() < 650 else 104)
+        width = available - (self.command_panel.WIDTH if commands_open else 0)
+        self.monitor.fit_controls(width, self.height())
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

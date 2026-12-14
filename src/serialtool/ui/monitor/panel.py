@@ -34,7 +34,9 @@ class MonitorPanel(QFrame):
         layout.setContentsMargins(22, 18, 22, 16)
         layout.setSpacing(12)
 
+        self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         top = QHBoxLayout()
+        self.header.addLayout(top)
         self.sidebar_button = make_pill("Connection", True)
         top.addWidget(self.sidebar_button)
         self.monitor_title = make_label("Serial monitor", "section")
@@ -48,16 +50,20 @@ class MonitorPanel(QFrame):
         self.rx_label = make_label("RX  0 B", "metric")
         self.tx_label = make_label("TX  0 B", "metric")
         self.rate_label = make_label("0 B/s", "muted")
+        top = QHBoxLayout()
+        self.header.addLayout(top)
         top.addWidget(self.rx_label)
         top.addSpacing(16)
         top.addWidget(self.tx_label)
         top.addSpacing(16)
         top.addWidget(self.rate_label)
-        layout.addLayout(top)
+        layout.addLayout(self.header)
 
         self.toolbar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.options = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.toolbar.addLayout(self.options)
         toolbar = QHBoxLayout()
-        self.toolbar.addLayout(toolbar)
+        self.options.addLayout(toolbar)
         toolbar.setSpacing(8)
         self.display_mode = make_combo([("Text", "text"), ("HEX", "hex")])
         self.display_mode.setFixedWidth(78)
@@ -83,7 +89,10 @@ class MonitorPanel(QFrame):
         toolbar.addWidget(self.encoding_combo)
         toolbar.addSpacing(4)
         toolbar.addWidget(make_divider(vertical=True))
-        toolbar.addSpacing(4)
+        toolbar.addStretch()
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(5)
+        self.options.addLayout(toolbar)
         for widget in (self.timestamps, self.autoscroll, self.wrap, self.pause):
             toolbar.addWidget(widget)
         toolbar.addStretch()
@@ -135,7 +144,9 @@ class MonitorPanel(QFrame):
         self.send_editor.setFixedHeight(104)
         self.send_editor.setToolTip("Save templates with ${name} parameters via Commands")
         layout.addWidget(self.send_editor)
+        self.send_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         send_row = QHBoxLayout()
+        self.send_layout.addLayout(send_row)
         send_row.setSpacing(10)
         self.send_mode = make_combo([("Send text", "text"), ("Send HEX", "hex")])
         self.send_mode.setFixedWidth(110)
@@ -158,10 +169,33 @@ class MonitorPanel(QFrame):
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         send_row.addWidget(self.send_mode)
         send_row.addWidget(self.line_ending)
+        send_row.addStretch()
+        send_row = QHBoxLayout()
+        self.send_layout.addLayout(send_row)
         send_row.addWidget(self.clear_after_send)
         send_row.addStretch()
         send_row.addWidget(self.send_button)
-        layout.addLayout(send_row)
+        layout.addLayout(self.send_layout)
+
+    def fit_controls(self, width, height):
+        compact = width < 900
+        stacked = width < 580
+        self.monitor_title.setVisible(not compact)
+        direction = QBoxLayout.Direction
+        self.toolbar.setDirection(direction.TopToBottom if compact else direction.LeftToRight)
+        for row in (self.header, self.options, self.send_layout, self.commands.layout()):
+            row.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
+            row.setSpacing(4 if stacked else 8)
+        margins = (8, 6, 8, 6) if stacked else (22, 18, 22, 16)
+        self.layout().setContentsMargins(*margins)
+        self.layout().setSpacing(5 if stacked else 12)
+        self.send_editor.setFixedHeight(
+            42 if stacked and height < 510 else 68 if height < 614 else 104
+        )
+        if getattr(self, "_stacked", None) != stacked:
+            self._stacked = stacked
+            for button in (self.timestamps, self.autoscroll, self.wrap, self.pause):
+                button.setStyleSheet("padding: 5px 6px;" if stacked else "")
 
     def _set_wrap(self, checked: bool) -> None:
         self.terminal.setLineWrapMode(

@@ -15,7 +15,7 @@ from fake_serial import FakeSerial
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QPoint, QPointF, QSettings, Qt, qInstallMessageHandler  # noqa: E402
-from PyQt6.QtGui import QWheelEvent  # noqa: E402
+from PyQt6.QtGui import QFontDatabase, QWheelEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -328,12 +328,37 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     bar.library.click()
     await asyncio.sleep(0)
     assert panel.isVisible() and window.monitor.isVisible()
+    sidebar = window.workspace.sidebar
+    assert sidebar.isVisible() and window.monitor.sidebar_button.isChecked()
+    assert sidebar.geometry().right() < window.monitor.geometry().left()
     assert panel.geometry().left() > window.monitor.geometry().right()
+    assert window.monitor.contentsRect().contains(window.monitor.pause.geometry())
+    window.monitor.sidebar_button.click()
+    assert panel.isVisible() and not sidebar.isVisible()
+    bar.library.click()
+    assert not sidebar.isVisible() and not panel.isVisible()
+    bar.library.click()
+    assert not sidebar.isVisible() and panel.isVisible()
+    window.monitor.sidebar_button.click()
+    assert sidebar.isVisible() and panel.isVisible()
+    window.resize(1024, 720)
+    await asyncio.sleep(0)
+    assert sidebar.isVisible() and panel.isVisible() and window.monitor.isVisible()
+    assert panel.geometry().right() == window.workspace.rect().right()
+    assert panel.geometry().left() > sidebar.geometry().right()
+    bar.library.click()
+    assert sidebar.isVisible() and not panel.isVisible()
+    bar.library.click()
+    assert sidebar.isVisible() and panel.isVisible()
 
     window.resize(630, 510)
     await asyncio.sleep(0)
-    assert panel.isVisible() and not window.monitor.isVisible()
-    assert panel.width() == window.centralWidget().width()
+    assert panel.isVisible() and window.monitor.isVisible()
+    assert panel.geometry().left() > window.monitor.geometry().right()
+    assert window.monitor.contentsRect().contains(window.monitor.pause.geometry())
+    assert window.monitor.contentsRect().contains(window.monitor.send_button.geometry())
+    assert window.monitor.contentsRect().contains(window.monitor.commands.geometry())
+    assert window.monitor.terminal.height() > 40
     window.resize(1440, 820)
     await asyncio.sleep(0)
     assert panel.isVisible() and window.monitor.isVisible() and panel.width() == panel.WIDTH
@@ -867,6 +892,10 @@ async def run_smoke(window: MainWindow, directory: Path) -> None:
 
 def main() -> None:
     app = QApplication([])
+    for filename in ("segoeui.ttf", "segoeuib.ttf", "consola.ttf"):
+        font = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / filename
+        if font.is_file():
+            QFontDatabase.addApplicationFont(str(font))
     app.setQuitOnLastWindowClosed(False)
     svg_errors = []
 

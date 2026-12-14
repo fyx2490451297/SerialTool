@@ -2,6 +2,7 @@
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QHBoxLayout,
     QMenu,
@@ -40,12 +41,17 @@ class CommandBar(QWidget):
         self.repeat.setCheckable(True)
         self.repeat.setObjectName("pill")
         self.repeat.setEnabled(False)
-        row = QHBoxLayout(self)
+        layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        layout.addLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         row.addWidget(self.library)
         row.addWidget(self.recent)
         row.addWidget(self.confirm)
+        row = QHBoxLayout()
+        layout.addLayout(row)
         row.addStretch()
         row.addWidget(self.interval)
         row.addWidget(self.repeat)
