@@ -15,6 +15,7 @@ class PlotPoint:
     channel: str
     value: float
     x: float | None = None
+    frame: int = 0
 
 
 def _parse_finite_float(raw: str) -> float | None:
@@ -34,7 +35,7 @@ def _strip_teleplot_meta(raw: str) -> str:
     return text.strip()
 
 
-def parse_plot_line(line: str) -> list[PlotPoint]:
+def parse_plot_line(line: str, frame: int = 0) -> list[PlotPoint]:
     """Parse a single decoded line into plot points.
 
     Supported formats (leading '>' required):
@@ -63,17 +64,17 @@ def parse_plot_line(line: str) -> list[PlotPoint]:
                 name, raw_val = pieces
                 val = _parse_finite_float(raw_val)
                 if name and val is not None:
-                    points.append(PlotPoint(channel=name, value=val))
+                    points.append(PlotPoint(channel=name, value=val, frame=frame))
             elif len(pieces) == 3:
                 name, raw_x, raw_val = pieces
                 x_val = _parse_finite_float(raw_x)
                 val = _parse_finite_float(raw_val)
                 if name and x_val is not None and val is not None:
-                    points.append(PlotPoint(channel=name, value=val, x=x_val))
+                    points.append(PlotPoint(channel=name, value=val, x=x_val, frame=frame))
         else:
             val = _parse_finite_float(token)
             if val is not None:
-                points.append(PlotPoint(channel=f"ch{unnamed_index}", value=val))
+                points.append(PlotPoint(channel=f"ch{unnamed_index}", value=val, frame=frame))
                 unnamed_index += 1
     return points
 
@@ -82,18 +83,27 @@ class PlotStreamParser:
     """Incrementally decodes serial RX chunks and emits PlotPoints per complete line."""
 
     def __init__(self, encoding: str = "utf-8", max_line_length: int = MAX_PLOT_LINE_LENGTH):
+        self._frame = 0
         self._encoding = encoding
         self._max_line_length = max_line_length
         self._decoder = DisplayDecoder(encoding)
         self._buffer = ""
         self._discarding = False
 
-    def reset(self, encoding: str | None = None) -> None:
+    def reset(self, encoding: str | None = None, *, keep_frame: bool = False) -> None:
+        if not keep_frame:
+            self._frame = 0
         if encoding is not None:
             self._encoding = encoding
         self._decoder = DisplayDecoder(self._encoding)
         self._buffer = ""
         self._discarding = False
+
+    def _parse_frame(self, line: str) -> list[PlotPoint]:
+        points = parse_plot_line(line, self._frame)
+        if points:
+            self._frame += 1
+        return points
 
     def feed(self, data: bytes) -> list[PlotPoint]:
         if not data:
@@ -103,7 +113,7 @@ class PlotStreamParser:
     def flush(self) -> list[PlotPoint]:
         points = self._consume_text(self._decoder.decode(b"", final=True))
         if self._buffer and not self._discarding:
-            points.extend(parse_plot_line(self._buffer))
+            points.extend(self._parse_frame(self._buffer))
         self._buffer = ""
         self._discarding = False
         return points
@@ -122,7 +132,7 @@ class PlotStreamParser:
                 continue
             if not is_last:
                 if len(self._buffer) + len(fragment) <= self._max_line_length:
-                    points.extend(parse_plot_line(self._buffer + fragment))
+                    points.extend(self._parse_frame(self._buffer + fragment))
                 self._buffer = ""
             else:
                 if len(self._buffer) + len(fragment) > self._max_line_length:

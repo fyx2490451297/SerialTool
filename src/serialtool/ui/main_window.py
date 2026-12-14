@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Coroutine
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +137,16 @@ class MainWindow(QMainWindow):
         self._log_path: Path | None = None
         self._decoders = {"RX": DisplayDecoder(), "TX": DisplayDecoder()}
         self._plot_parser = PlotStreamParser()
+        self._plot_gap = False
+        self._last_host_ms = 0.0
+        self._pending_text: list[str] = []
+        self._pending_size = 0
+        self._pending_color = ""
+        self._pending_start = False
+        self._display_timer = QTimer(self)
+        self._display_timer.setSingleShot(True)
+        self._display_timer.setInterval(25)
+        self._display_timer.timeout.connect(self._flush_display)
         self._active_text_direction: str | None = None
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
@@ -144,6 +155,9 @@ class MainWindow(QMainWindow):
         self._apply_theme(self._theme.name)
         self.service.state_changed.connect(self._on_state_changed)
         self.service.data_received.connect(self._on_data)
+        self.service.rx_backlog.connect(
+            lambda size: self._append_system(f"RX backlog: {size:,} bytes waiting in driver")
+        )
         self.service.error_occurred.connect(self._on_service_error)
         self.service.journal_started.connect(self._on_journal_started)
         self.service.recording_changed.connect(lambda _: self._update_recording_ui())
@@ -468,6 +482,7 @@ class MainWindow(QMainWindow):
             self._report_error(str(exc))
 
     def _apply_theme(self, name: str) -> None:
+        self._flush_display()
         self._theme = get_theme(name)
         self.setStyleSheet(self._theme.stylesheet)
         self._log_highlighter.set_colors(self._theme.log_level_colors)
@@ -609,6 +624,8 @@ class MainWindow(QMainWindow):
         self.connect_button.style().polish(self.connect_button)
         self.send_button.setEnabled(connected and not self._closing)
         if connected:
+            self.plot_window.start_session()
+            self._plot_gap = False
             self._rx_bytes = self._tx_bytes = self._last_rx = 0
             self._update_counters()
             self._reset_decoders()
@@ -623,8 +640,9 @@ class MainWindow(QMainWindow):
                     if tail:
                         self._append_stream(direction, tail, timestamp())
             tail_points = self._plot_parser.flush()
-            if tail_points:
-                self.plot_window.append_points(tail_points)
+            if tail_points and self.plot_window.capturing:
+                self.plot_window.append_points(tail_points, self._last_host_ms)
+            self._flush_display()
             self._plot_parser.reset(self.encoding_combo.currentText())
             self._reset_decoders()
         self.statusBar().showMessage(labels[state])
@@ -654,12 +672,21 @@ class MainWindow(QMainWindow):
     def _on_data(self, direction: str, data: bytes, recorded_at: str) -> None:
         if direction == "RX":
             self._rx_bytes += len(data)
-            points = self._plot_parser.feed(data)
-            if points:
-                self.plot_window.append_points(points)
+            if self.plot_window.capturing:
+                if self._plot_gap:
+                    self.plot_window.canvas.axis.boundary("capture resumed")
+                    self._plot_gap = False
+                self._last_host_ms = datetime.fromisoformat(recorded_at).timestamp() * 1000
+                points = self._plot_parser.feed(data)
+                if points:
+                    self.plot_window.append_points(points, self._last_host_ms)
+            elif not self._plot_gap:
+                self._plot_parser.reset(keep_frame=True)
+                self._plot_gap = True
         else:
             self._tx_bytes += len(data)
-        self._update_counters()
+        if not self._display_timer.isActive():
+            self._display_timer.start()
         if self.pause.isChecked():
             return
         if self.display_mode.currentData() == "hex":
@@ -702,6 +729,33 @@ class MainWindow(QMainWindow):
         self._active_text_direction = None
 
     def _write_display(self, text: str, color: str, *, start_record: bool) -> None:
+        if not text:
+            return
+        if self._pending_text and color != self._pending_color:
+            self._flush_display()
+        if not self._pending_text:
+            self._pending_start = start_record
+            self._pending_color = color
+        elif start_record and not self._pending_text[-1].endswith("\n"):
+            self._pending_text.append("\n")
+            self._pending_size += 1
+        self._pending_text.append(text)
+        self._pending_size += len(text)
+        if self._pending_size >= 8192:
+            self._flush_display()
+        elif not self._display_timer.isActive():
+            self._display_timer.start()
+
+    def _flush_display(self) -> None:
+        self._display_timer.stop()
+        self._update_counters()
+        if not self._pending_text:
+            return
+        text = "".join(self._pending_text)
+        self._pending_text.clear()
+        self._pending_size = 0
+        start_record = self._pending_start
+        color = self._pending_color
         scrollbar = self.terminal.verticalScrollBar()
         position = scrollbar.value()
         cursor = QTextCursor(self.terminal.document())
@@ -724,10 +778,12 @@ class MainWindow(QMainWindow):
 
     def _append_system(self, message: str) -> None:
         self._append_text(f"SYS  {message}", self._theme.sys_color)
+        self._flush_display()
 
     def _on_service_error(self, message: str) -> None:
         logger.error("%s", message)
         self._append_text(f"ERR  {message}", self._theme.err_color)
+        self._flush_display()
         self.statusBar().showMessage(message)
 
     def _report_error(self, message: str) -> None:
@@ -750,7 +806,7 @@ class MainWindow(QMainWindow):
 
     def _encoding_changed(self, encoding: str) -> None:
         self.service.encoding = encoding
-        self._plot_parser.reset(encoding)
+        self._plot_parser.reset(encoding, keep_frame=True)
         self._reset_decoders()
 
     def _open_plot_window(self) -> None:
@@ -774,6 +830,7 @@ class MainWindow(QMainWindow):
             self._append_system("Display resumed")
 
     def _clear_terminal(self) -> None:
+        self._flush_display()
         self.terminal.clear()
         self._reset_decoders()
 
@@ -841,6 +898,7 @@ class MainWindow(QMainWindow):
             self, "Export current view", "serial_view.txt", "Text files (*.txt)"
         )
         if filename:
+            self._flush_display()
             self._spawn(self._write_export(Path(filename), self.terminal.toPlainText()))
 
     async def _write_export(self, path: Path, content: str) -> None:
@@ -923,6 +981,7 @@ class MainWindow(QMainWindow):
         if self._tasks:
             await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
         await self.service.shutdown()
+        self._flush_display()
         try:
             self._save_settings()
         except SerialToolError as exc:

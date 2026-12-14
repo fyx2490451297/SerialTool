@@ -12,6 +12,7 @@ from serialtool.services.journal import SessionJournal, timestamp
 class SerialService(QObject):
     state_changed = pyqtSignal(str)
     data_received = pyqtSignal(str, bytes, str)
+    rx_backlog = pyqtSignal(int)
     error_occurred = pyqtSignal(str)
     journal_started = pyqtSignal(str)
     recording_changed = pyqtSignal(bool)
@@ -169,9 +170,15 @@ class SerialService(QObject):
         connection = self._serial
         if connection is None:
             return
+        warned = False
         try:
             while not self._stop.is_set():
-                data = await asyncio.to_thread(self._read_chunk, connection)
+                waiting, data = await asyncio.to_thread(self._read_chunk, connection)
+                if waiting >= 32768 and not warned:
+                    self.rx_backlog.emit(waiting)
+                    warned = True
+                elif waiting < 8192:
+                    warned = False
                 if data:
                     recorded_at = timestamp()
                     await self._record_data("RX", data, recorded_at)
@@ -181,8 +188,9 @@ class SerialService(QObject):
             self._schedule_disconnect()
 
     @staticmethod
-    def _read_chunk(connection: serial.SerialBase) -> bytes:
-        return connection.read(min(max(connection.in_waiting, 1), 65536))
+    def _read_chunk(connection: serial.SerialBase) -> tuple[int, bytes]:
+        waiting = connection.in_waiting
+        return waiting, connection.read(min(max(waiting, 1), 65536))
 
     def _schedule_disconnect(self) -> None:
         self._stop.set()

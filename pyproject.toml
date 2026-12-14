@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "serialtool"
-version = "1.0.0"
+version = "1.1.0"
 description = "An asynchronous PyQt6 serial monitor with timestamped UART text logs."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,6 +22,7 @@ dev = [
     "pytest>=8.3,<10",
     "pytest-asyncio>=0.25,<2",
     "ruff>=0.11,<1",
+    "psutil>=5.9",
 ]
 
 [project.gui-scripts]

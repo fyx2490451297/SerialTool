@@ -19,6 +19,7 @@ from PyQt6.QtGui import (
     QPixmap,
 )
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -28,8 +29,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from serialtool.core.plot_axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
 from serialtool.core.plotter import PlotPoint
 from serialtool.ui.theme import (
+    DEFAULT_THEME,
     Theme,
     apply_window_titlebar_theme,
     get_theme,
@@ -67,7 +70,7 @@ class PlotSeries:
     color_index: int
     points: deque[tuple[float, float]] = field(default_factory=deque)
     visible: bool = True
-    seq: int = 0
+    segments: deque[int] = field(default_factory=deque)
     last_value: float = 0.0
 
 
@@ -100,6 +103,7 @@ class PlotCanvas(QWidget):
         super().__init__(parent)
         self._theme = theme
         self._series: dict[str, PlotSeries] = {}
+        self.axis = PlotAxis()
         self._window_size = 500
         self._auto_y = True
         self._paused = False
@@ -131,6 +135,7 @@ class PlotCanvas(QWidget):
         self._window_size = max(10, size)
         for item in self._series.values():
             item.points = deque(item.points, maxlen=self._window_size)
+            item.segments = deque(item.segments, maxlen=self._window_size)
         self.update()
 
     def set_auto_y(self, enabled: bool) -> None:
@@ -149,22 +154,30 @@ class PlotCanvas(QWidget):
             self._series[name].visible = visible
             self.update()
 
-    def append_points(self, points: list[PlotPoint]) -> list[str]:
+    def append_points(self, points: list[PlotPoint], host_ms: float) -> list[str]:
         if self._paused or not points:
             return []
         added_channels: list[str] = []
         for point in points:
             series = self._series.get(point.channel)
+            if series is None and (
+                len(self._series) >= MAX_CHANNELS or len(point.channel) > MAX_CHANNEL_LENGTH
+            ):
+                self.axis.skipped += 1
+                continue
+            x_val = self.axis.coordinate(point, host_ms)
+            if x_val is None:
+                continue
             if series is None:
                 series = PlotSeries(
                     name=point.channel,
                     color_index=len(self._series),
                     points=deque(maxlen=self._window_size),
+                    segments=deque(maxlen=self._window_size),
                 )
                 self._series[point.channel] = series
                 added_channels.append(point.channel)
-            x_val = float(series.seq) if point.x is None else point.x
-            series.seq += 1
+            series.segments.append(self.axis.segment)
             series.last_value = point.value
             series.points.append((x_val, point.value))
         self._dirty = True
@@ -272,7 +285,7 @@ class PlotCanvas(QWidget):
             )
 
         # Vertical grid & X labels
-        x_steps = 5
+        x_steps = min(5, max(1, int(plot_rect.width() / 126)))
         for i in range(x_steps + 1):
             frac = i / x_steps
             x_val = x_min + frac * (x_max - x_min)
@@ -280,9 +293,11 @@ class PlotCanvas(QWidget):
             painter.setPen(QPen(grid, 1.0))
             painter.drawLine(QPointF(x_px, plot_rect.top()), QPointF(x_px, plot_rect.bottom()))
             painter.setPen(axis_fg)
-            label = _format_tick(x_val)
+            label = f"{x_val:.15g}"
+            label_width = metrics.horizontalAdvance(label) + 4
+            label_left = max(0.0, min(x_px - label_width / 2, self.width() - label_width))
             painter.drawText(
-                QRectF(x_px - 36, plot_rect.bottom() + 6, 72, 18),
+                QRectF(label_left, plot_rect.bottom() + 6, label_width, 18),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 label,
             )
@@ -300,11 +315,15 @@ class PlotCanvas(QWidget):
         y_span = y_max - y_min
         for series in visible:
             path = QPainterPath()
-            for idx, (x_val, y_val) in enumerate(series.points):
+            previous = None
+            painter.setPen(QPen(QColor(self.series_color(series.color_index)), 2.5))
+            for (x_val, y_val), segment in zip(series.points, series.segments, strict=True):
                 px = plot_rect.left() + ((x_val - x_min) / x_span) * plot_rect.width()
                 py = plot_rect.bottom() - ((y_val - y_min) / y_span) * plot_rect.height()
-                if idx == 0:
+                if segment != previous:
                     path.moveTo(px, py)
+                    painter.drawPoint(QPointF(px, py))
+                    previous = segment
                 else:
                     path.lineTo(px, py)
             pen = QPen(QColor(self.series_color(series.color_index)), 1.9)
@@ -398,7 +417,7 @@ class PlotCanvas(QWidget):
         font = QFont("Consolas", 9)
         painter.setFont(font)
         fm = QFontMetrics(font)
-        header = f"x = {_format_tick(target_x)}"
+        header = f"x = {target_x:.15g}"
         line_h = fm.height() + 3
         max_w = max(
             fm.horizontalAdvance(header),
@@ -430,7 +449,7 @@ class PlotWindow(QWidget):
 
     def __init__(self, theme: Theme | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
-        self._theme = theme or get_theme()
+        self._theme = theme or get_theme(DEFAULT_THEME)
         self._allow_close = False
         self._legend_buttons: dict[str, QPushButton] = {}
 
@@ -469,9 +488,6 @@ class PlotWindow(QWidget):
         self.pause_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pause_button.toggled.connect(self._on_pause_toggled)
 
-        self.format_hint = QLabel("Format: >ch1:1.2,ch2:3.4")
-        self.format_hint.setObjectName("muted")
-
         self.clear_button = QPushButton("Clear")
         self.clear_button.setIconSize(QSize(14, 14))
         self.clear_button.clicked.connect(self.clear)
@@ -481,10 +497,47 @@ class PlotWindow(QWidget):
         toolbar.addWidget(self.auto_y_button)
         toolbar.addWidget(self.pause_button)
         toolbar.addStretch()
-        toolbar.addWidget(self.format_hint)
+        self.background = QCheckBox("Background")
+        self.background.setChecked(True)
+        self.background.setToolTip("Parse RX even when Plot is hidden")
+        self.keep_history = QCheckBox("Keep on reconnect")
+        toolbar.addWidget(self.background)
+        toolbar.addWidget(self.keep_history)
         toolbar.addSpacing(8)
         toolbar.addWidget(self.clear_button)
         layout.addLayout(toolbar)
+
+        clock = QHBoxLayout()
+        self.mode = QComboBox()
+        for label, key in (
+            ("Auto", "auto"),
+            ("Frame", "frame"),
+            ("Host (ms)", "host"),
+            ("Device", "device"),
+        ):
+            self.mode.addItem(label, key)
+        self.mode.setToolTip("Auto locks to the first sample. Changing axis clears history.")
+        self.unit = QComboBox()
+        self.unit.addItems(["ticks", "µs", "ms", "s"])
+        self.unit.setToolTip("Unit of incoming device timestamps (one tick per unit)")
+        self.wrap = QComboBox()
+        self.wrap.addItem("No unwrap", None)
+        for bits in (8, 16, 24, 32):
+            self.wrap.addItem(f"{bits}-bit", 1 << bits)
+        self.wrap.setToolTip("Counter modulus in input units. Changing it clears history.")
+        clock.addWidget(QLabel("X"))
+        for combo in (self.mode, self.unit, self.wrap):
+            clock.addWidget(combo)
+            combo.currentIndexChanged.connect(self.clear)
+        clock.addStretch()
+        self.status = QLabel()
+        self.status.setObjectName("muted")
+        self.status.setToolTip(
+            "Skipped: channel limit (32), name over 64 characters, "
+            "or missing/out-of-range device timestamp"
+        )
+        clock.addWidget(self.status)
+        layout.addLayout(clock)
 
         self._legend_container = QWidget()
         self._legend_layout = QHBoxLayout(self._legend_container)
@@ -511,6 +564,7 @@ class PlotWindow(QWidget):
         self._legend_timer.start()
 
         self.apply_theme(self._theme)
+        self._update_status()
 
     def apply_theme(self, theme: Theme) -> None:
         self._theme = theme
@@ -527,15 +581,51 @@ class PlotWindow(QWidget):
         super().showEvent(event)
         apply_window_titlebar_theme(self, self._theme)
 
-    def append_points(self, points: list[PlotPoint]) -> None:
+    @property
+    def capturing(self) -> bool:
+        return self.isVisible() or self.background.isChecked()
+
+    def start_session(self) -> None:
+        if self.keep_history.isChecked():
+            self.canvas.axis.boundary("reconnect")
+            self._update_status()
+        else:
+            self.clear()
+
+    def _update_status(self) -> None:
+        axis = self.canvas.axis
+        mode = axis.active or axis.mode
+        device = mode in ("auto", "device")
+        self.unit.setEnabled(device)
+        self.wrap.setEnabled(device)
+        name = {
+            "auto": "Auto",
+            "host": "Host ms",
+            "frame": "Frame",
+            "device": f"Device {self.unit.currentText()}",
+        }[mode]
+        msg = [name]
+        if axis.segment:
+            msg.append(f"Segment {axis.segment + 1} ({axis.reason})")
+        if axis.wraps:
+            msg.append(f"Wraps {axis.wraps}")
+        if axis.skipped:
+            msg.append(f"Skipped {axis.skipped}")
+        text = " · ".join(msg)
+        if self.status.text() != text:
+            self.status.setText(text)
+
+    def append_points(self, points: list[PlotPoint], host_ms: float) -> None:
         if not points:
             return
-        added = self.canvas.append_points(points)
+        added = self.canvas.append_points(points, host_ms)
         for name in added:
             self._add_legend_button(name)
 
     def clear(self) -> None:
         self.canvas.clear()
+        self.canvas.axis = PlotAxis(self.mode.currentData(), self.wrap.currentData())
+        self._update_status()
         for button in self._legend_buttons.values():
             self._legend_layout.removeWidget(button)
             button.deleteLater()
@@ -586,8 +676,9 @@ class PlotWindow(QWidget):
         button.setIcon(QIcon(_color_dot_icon(self.canvas.series_color(color_index))))
 
     def _refresh_legend_values(self) -> None:
-        if not self.isVisible() or not self._legend_buttons:
+        if not self.isVisible():
             return
+        self._update_status()
         for name, button in self._legend_buttons.items():
             series = self.canvas.series.get(name)
             if series is not None:

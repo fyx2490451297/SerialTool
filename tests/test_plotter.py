@@ -38,9 +38,9 @@ def test_plot_stream_parser_reassembles_split_chunks_and_crlf() -> None:
     assert points == [
         PlotPoint("ch1", 1.25),
         PlotPoint("ch2", -3.5),
-        PlotPoint("ch1", 2.0),
+        PlotPoint("ch1", 2.0, frame=1),
     ]
-    assert parser.flush() == [PlotPoint("ch2", 4.0)]
+    assert parser.flush() == [PlotPoint("ch2", 4.0, frame=2)]
 
 
 def test_plot_stream_parser_decodes_multibyte_channel_names_across_chunks() -> None:
@@ -68,3 +68,17 @@ def test_plot_stream_parser_reset_clears_partial_buffer() -> None:
 
     assert parser.flush() == []
     assert parser.feed(b">ch2:7\n") == [PlotPoint("ch2", 7.0)]
+
+
+def test_frame_id_is_independent_of_chunking_and_missing_channels():
+    raw = b">rpm:1000,iq:1\r\nlog\n\n>bad:x\n>iq:2\n>rpm:1100,iq:3\n>t:77:8"
+    for size in range(1, len(raw) + 1):
+        parser = PlotStreamParser()
+        points = []
+        for start in range(0, len(raw), size):
+            points.extend(parser.feed(raw[start : start + size]))
+        points.extend(parser.flush())
+        assert [p.frame for p in points] == [0, 0, 1, 2, 2, 3]
+        assert points[-1].x == 77
+        parser.reset()
+        assert parser.feed(b">a:1\n")[0].frame == 0

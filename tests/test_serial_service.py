@@ -250,3 +250,20 @@ async def test_disabling_logging_waits_for_inflight_record(tmp_path, monkeypatch
         if tasks:
             await asyncio.gather(*tasks)
         await service.shutdown()
+
+
+async def test_backlog_warning_preserves_received_data(tmp_path, serial_port):
+    service = SerialService()
+    warnings = []
+    received = bytearray()
+    service.rx_backlog.connect(warnings.append)
+    service.data_received.connect(lambda direction, data, stamp: received.extend(data))
+    payload = bytes(range(256)) * 400
+    try:
+        await service.connect(SerialConfig("COM3"), tmp_path)
+        serial_port.feed(payload)
+        await wait_until(service, lambda: len(received) >= len(payload))
+        assert received == payload
+        assert len(warnings) == 1 and warnings[0] >= 32768
+    finally:
+        await service.shutdown()

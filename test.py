@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +33,11 @@ def resolve_ruff() -> list[str]:
 
 def run_step(title: str, cmd: list[str]) -> None:
     print(f"==> {title}", flush=True)
-    result = subprocess.run(cmd, cwd=ROOT)
+    env = os.environ.copy()
+    # Exercise this checkout even if another version was installed globally.
+    paths = [str(ROOT / "src"), env.get("PYTHONPATH", "")]
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, paths))
+    result = subprocess.run(cmd, cwd=ROOT, env=env)
     if result.returncode != 0:
         raise SystemExit(result.returncode)
 

@@ -33,6 +33,7 @@ async def wait_for_received(window: MainWindow, byte_count: int) -> None:
         check()
         async with asyncio.timeout(5):
             await ready.wait()
+            window._flush_display()
     finally:
         window.service.data_received.disconnect(check)
 
@@ -41,6 +42,7 @@ def exercise_stream_display(window: MainWindow) -> None:
     window._clear_terminal()
     stamp = "2026-11-25T08:48:22.135+08:00"
     window._on_data("RX", b"[", stamp)
+    window._flush_display()
     assert window.terminal.toPlainText() == "[08:48:22.135] RX  ["
     chunks = (
         b"89011] [INFO] ADC samp",
@@ -51,11 +53,13 @@ def exercise_stream_display(window: MainWindow) -> None:
     )
     for chunk in chunks:
         window._on_data("RX", chunk, "2026-11-25T08:48:22.140+08:00")
+    window._flush_display()
     assert window.terminal.toPlainText() == (
         "[08:48:22.135] RX  [89011] [INFO] ADC samples: "
         "ADC0=6675 ADC1=6674 pairs=22249728 DMA exceptions=0\n"
     )
     window._on_data("RX", b"one\r\ntwo\n\nthree", stamp)
+    window._flush_display()
     assert window.terminal.toPlainText().endswith(
         "[08:48:22.135] RX  one\n"
         "[08:48:22.135] RX  two\n"
@@ -67,19 +71,46 @@ def exercise_stream_display(window: MainWindow) -> None:
     window.timestamps.setChecked(False)
     for chunk in (b"a", b"b\r", b"\nc\n"):
         window._on_data("RX", chunk, stamp)
+    window._flush_display()
     assert window.terminal.toPlainText() == "RX  ab\nRX  c\n"
 
     window._clear_terminal()
     for byte in "串口\r\n".encode():
         window._on_data("RX", bytes([byte]), stamp)
+    window._flush_display()
     assert window.terminal.toPlainText() == "RX  串口\n"
 
     window._clear_terminal()
     window._on_data("RX", b"partial\xe4", stamp)
     window._on_state_changed(ConnectionState.DISCONNECTED)
+    window._flush_display()
     assert window.terminal.toPlainText() == "RX  partial\ufffd"
     window._clear_terminal()
     window.timestamps.setChecked(True)
+
+
+async def exercise_display_batch(window: MainWindow) -> None:
+    stamp = "2026-12-01T12:00:00.000+08:00"
+    window._clear_terminal()
+    ready = asyncio.Event()
+    window.terminal.textChanged.connect(ready.set)
+    try:
+        window._on_data("RX", b"one", stamp)
+        window._on_data("RX", b" two", stamp)
+        await asyncio.wait_for(ready.wait(), 2)
+        assert window.terminal.toPlainText() == "[12:00:00.000] RX  one two"
+        window._on_data("TX", b"reply", stamp)
+        window._on_data("RX", b"ok", stamp)
+        window._flush_display()
+        assert window.terminal.toPlainText().endswith(
+            "\n[12:00:00.000] TX  reply\n[12:00:00.000] RX  ok"
+        )
+        window._on_data("RX", b"discard on clear", stamp)
+        window._clear_terminal()
+        window._flush_display()
+        assert window.terminal.toPlainText() == ""
+    finally:
+        window.terminal.textChanged.disconnect(ready.set)
 
 
 async def exercise_log_colors(window: MainWindow) -> None:
@@ -89,6 +120,7 @@ async def exercise_log_colors(window: MainWindow) -> None:
     window._on_data("RX", b"RN] temperature high\r\n", stamp)
     window._on_data("RX", b"[ERROR] command failed\n", stamp)
     window._on_data("RX", b"[INFO] warning word in the body\n", stamp)
+    window._flush_display()
     await asyncio.sleep(0.01)
     block = window.terminal.document().firstBlock()
     for level in ("WARNING", "ERROR", "INFO"):
@@ -97,8 +129,10 @@ async def exercise_log_colors(window: MainWindow) -> None:
         assert ranges[0].format.foreground().color().name() == LOG_LEVEL_COLORS[level]
         assert ranges[0].length == block.length() - 1
         block = block.next()
+    window._flush_display()
     assert window.terminal.toPlainText().count("temperature high") == 1
     window._toggle_theme()
+    window._flush_display()
     await asyncio.sleep(0.01)
     block = window.terminal.document().firstBlock()
     for level in ("WARNING", "ERROR", "INFO"):
@@ -125,8 +159,51 @@ def exercise_plot_window(window: MainWindow) -> None:
     window.plot_window.grab()
     window.plot_window.clear()
     assert not window.plot_window.canvas.series
-    window.plot_window.close()
-    assert not window.plot_window.isVisible()
+    plot = window.plot_window
+    stamp = "2026-12-01T12:00:00.000+08:00"
+    window._on_data("RX", b">rpm:1000,iq:1\r\n>iq:2\n>rpm:1100,iq:3\n", stamp)
+    assert list(plot.canvas.series["rpm"].points) == [(0, 1000), (2, 1100)]
+    assert list(plot.canvas.series["iq"].points) == [(0, 1), (1, 2), (2, 3)]
+    plot.mode.setCurrentIndex(plot.mode.findData("device"))
+    window._on_data("RX", b">a:9998:1\n>a:9999:2\n>a:0:3\n>a:1:4\n", stamp)
+    series = plot.canvas.series["a"]
+    assert list(series.points) == [(9998, 1), (9999, 2), (10000, 3), (10001, 4)]
+    assert list(series.segments) == [0, 0, 1, 1]
+    plot.keep_history.setChecked(True)
+    window._on_state_changed(ConnectionState.CONNECTED)
+    window._on_data("RX", b">a:0:5\n", stamp)
+    assert series.segments[-1] == 2 and series.points[-1] == (10002, 5)
+    plot.grab()
+    plot.keep_history.setChecked(False)
+    window._on_state_changed(ConnectionState.CONNECTED)
+    assert not plot.canvas.series
+    plot.mode.setCurrentIndex(plot.mode.findData("host"))
+    window._on_data("RX", b">a:1\n", stamp)
+    window._on_data("RX", b">a:2\n", "2026-12-01T12:00:00.150+08:00")
+    assert list(plot.canvas.series["a"].points) == [(0, 1), (150, 2)]
+    plot.mode.setCurrentIndex(0)
+    plot.close()
+    assert not plot.isVisible()
+    window._on_data("RX", b">" + b"x" * 65 + b":42\n", stamp)
+    for i in range(80):
+        window._on_data("RX", f">n{i}:1\n".encode(), stamp)
+    window._on_data("RX", b">n0:55\n", stamp)
+    assert len(plot.canvas.series) == len(plot._legend_buttons) == 32
+    assert plot.canvas.axis.skipped == 49
+    assert plot.canvas.series["n0"].last_value == 55
+    plot.background.setChecked(False)
+    window._on_data("RX", b">n0:77\n", stamp)
+    assert plot.canvas.series["n0"].last_value == 55
+    window._flush_display()
+    assert ">n0:77" in window.terminal.toPlainText()
+    plot.show()
+    window._on_data("RX", b">n0:88\n", stamp)
+    assert plot.canvas.series["n0"].last_value == 88
+    assert plot.canvas.series["n0"].segments[-1] == 1
+    plot.clear()
+    plot.background.setChecked(True)
+    plot.close()
+    window._on_state_changed(ConnectionState.DISCONNECTED)
     window._clear_terminal()
 
 
@@ -172,6 +249,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.port_combo.showPopup()
     window.port_combo.hidePopup()
     exercise_stream_display(window)
+    await exercise_display_batch(window)
     await exercise_log_colors(window)
     exercise_plot_window(window)
     window.log_directory = directory
@@ -226,6 +304,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     await window._send()
     window.service._serial.feed(b"\x12\x34")
     await wait_for_received(window, payload_size + 6)
+    window._flush_display()
     assert window.terminal.toPlainText() == before
     window._clear_terminal()
     window.send_editor.setPlainText("AB CD")
