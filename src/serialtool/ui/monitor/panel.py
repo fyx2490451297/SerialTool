@@ -1,0 +1,191 @@
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QAction,
+    QKeySequence,
+)
+from PyQt6.QtWidgets import (
+    QBoxLayout,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from serialtool.core.models import (
+    ENCODINGS,
+)
+from serialtool.ui.commands.send_bar import CommandBar
+from serialtool.ui.common.widgets import (
+    make_combo,
+    make_divider,
+    make_label,
+    make_pill,
+)
+from serialtool.ui.logging.inspector import LogInspector
+from serialtool.ui.monitor.terminal import Terminal
+
+
+class MonitorPanel(QFrame):
+    notice = pyqtSignal(str, int)
+
+    def __init__(self, theme):
+        super().__init__()
+        self._theme = theme
+        self.setObjectName("monitor")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(12)
+
+        top = QHBoxLayout()
+        self.sidebar_button = make_pill("Connection", True)
+        top.addWidget(self.sidebar_button)
+        self.monitor_title = make_label("Serial monitor", "section")
+        top.addWidget(self.monitor_title)
+        self.find_button = QPushButton("Find")
+        self.find_button.setToolTip("Search and filter monitor lines (Ctrl+F)")
+        top.addWidget(self.find_button)
+        self.protocol_button = make_pill("Protocol")
+        top.addWidget(self.protocol_button)
+        top.addStretch()
+        self.rx_label = make_label("RX  0 B", "metric")
+        self.tx_label = make_label("TX  0 B", "metric")
+        self.rate_label = make_label("0 B/s", "muted")
+        top.addWidget(self.rx_label)
+        top.addSpacing(16)
+        top.addWidget(self.tx_label)
+        top.addSpacing(16)
+        top.addWidget(self.rate_label)
+        layout.addLayout(top)
+
+        self.toolbar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        toolbar = QHBoxLayout()
+        self.toolbar.addLayout(toolbar)
+        toolbar.setSpacing(8)
+        self.display_mode = make_combo([("Text", "text"), ("HEX", "hex")])
+        self.display_mode.setFixedWidth(78)
+        self.display_mode.setToolTip(
+            "Display format for RX and TX echo; TXT logs always contain decoded text"
+        )
+        self.encoding_combo = QComboBox()
+        self.encoding_combo.setFixedWidth(98)
+        self.encoding_combo.addItems(list(ENCODINGS))
+        self.encoding_combo.setToolTip("Encoding for text RX, TX and logs")
+
+        self.timestamps = make_pill("Timestamps", checked=True)
+        self.autoscroll = make_pill("Auto-scroll", checked=True)
+        self.wrap = make_pill("Wrap", checked=True)
+        self.wrap.toggled.connect(self._set_wrap)
+        self.pause = make_pill(
+            "Pause",
+            checked=False,
+            tooltip="Screen output is not buffered while paused; active logging is unaffected",
+        )
+
+        toolbar.addWidget(self.display_mode)
+        toolbar.addWidget(self.encoding_combo)
+        toolbar.addSpacing(4)
+        toolbar.addWidget(make_divider(vertical=True))
+        toolbar.addSpacing(4)
+        for widget in (self.timestamps, self.autoscroll, self.wrap, self.pause):
+            toolbar.addWidget(widget)
+        toolbar.addStretch()
+
+        self.plot_button = QPushButton("Plot")
+        self.plot_button.setIconSize(QSize(14, 14))
+        self.plot_button.setToolTip(
+            "Open real-time waveform plot window (parses lines like >ch1:1.2,ch2:3.4)"
+        )
+        self.clear_button = QPushButton("Clear")
+        self.clear_button.setIconSize(QSize(14, 14))
+        self.clear_button.clicked.connect(self._clear_terminal)
+        self.export_button = QPushButton("Export")
+        self.export_button.setIconSize(QSize(14, 14))
+        self.export_button.setToolTip(
+            "Export the current view as TXT; session logging is controlled by Record log"
+        )
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(self.plot_button)
+        actions.addWidget(self.clear_button)
+        actions.addWidget(self.export_button)
+        self.toolbar.addLayout(actions)
+        layout.addLayout(self.toolbar)
+
+        self.terminal = Terminal(
+            self._theme,
+            self.display_mode,
+            self.encoding_combo,
+            self.pause,
+            self.timestamps,
+            self.autoscroll,
+        )
+        self.display_mode.currentIndexChanged.connect(self.terminal.reset_decoders)
+        layout.addWidget(self.terminal, 1)
+        self.inspector = LogInspector(self)
+        self.find_button.clicked.connect(self._find_logs)
+        for key, callback in (("Ctrl+F", self._find_logs), ("Ctrl+B", self._bookmark_line)):
+            action = QAction(self)
+            action.setShortcut(QKeySequence(key))
+            action.triggered.connect(callback)
+            self.addAction(action)
+
+        self.commands = CommandBar(self)
+        layout.addWidget(self.commands)
+        self.send_editor = QPlainTextEdit()
+        self.send_editor.setObjectName("sendEditor")
+        self.send_editor.setPlaceholderText("Enter text, or in HEX mode e.g. 01 A0 FF ...")
+        self.send_editor.setFixedHeight(104)
+        self.send_editor.setToolTip("Save templates with ${name} parameters via Commands")
+        layout.addWidget(self.send_editor)
+        send_row = QHBoxLayout()
+        send_row.setSpacing(10)
+        self.send_mode = make_combo([("Send text", "text"), ("Send HEX", "hex")])
+        self.send_mode.setFixedWidth(110)
+        self.line_ending = make_combo(
+            [
+                ("No ending", "none"),
+                ("LF  \\n", "lf"),
+                ("CRLF  \\r\\n", "crlf"),
+                ("CR  \\r", "cr"),
+            ]
+        )
+        self.line_ending.setFixedWidth(114)
+        self.line_ending.setCurrentIndex(1)
+        self.line_ending.setToolTip(
+            "The selected line ending is appended in both text and HEX modes"
+        )
+        self.clear_after_send = QCheckBox("Clear after send")
+        self.send_button = QPushButton("Send  Ctrl+Enter")
+        self.send_button.setObjectName("primary")
+        self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        send_row.addWidget(self.send_mode)
+        send_row.addWidget(self.line_ending)
+        send_row.addWidget(self.clear_after_send)
+        send_row.addStretch()
+        send_row.addWidget(self.send_button)
+        layout.addLayout(send_row)
+
+    def _set_wrap(self, checked: bool) -> None:
+        self.terminal.setLineWrapMode(
+            QPlainTextEdit.LineWrapMode.WidgetWidth
+            if checked
+            else QPlainTextEdit.LineWrapMode.NoWrap
+        )
+
+    def _find_logs(self):
+        self.terminal.flush()
+        self.inspector.open_search()
+
+    def _bookmark_line(self):
+        self.terminal.flush()
+        self.inspector.toggle_block(self.terminal.textCursor().block())
+        self.notice.emit("Bookmark toggled · Ctrl+F to view", 2500)
+
+    def _clear_terminal(self) -> None:
+        self.terminal.flush()
+        self.terminal.clear()
+        self.inspector.refresh()
+        self.terminal.reset_decoders()

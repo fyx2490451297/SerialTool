@@ -51,7 +51,7 @@ class Burst:
 
 async def measure(root, data, mode, log, plot, baud=0, *, raw=False):
     window = MainWindow(QSettings(str(root / "bench.ini"), QSettings.Format.IniFormat))
-    window.display_mode.setCurrentIndex(window.display_mode.findData(mode))
+    window.monitor.display_mode.setCurrentIndex(window.monitor.display_mode.findData(mode))
     window.show()
     if plot:
         window.plot_window.show()

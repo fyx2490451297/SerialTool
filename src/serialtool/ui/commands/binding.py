@@ -24,9 +24,9 @@ class Transmission:
         self._repeat_timer.setSingleShot(True)
         self._repeat_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._repeat_timer.timeout.connect(self._repeat_tick)
-        view.commands.selected.connect(self._load_command)
-        view.commands.repeat.clicked.connect(self._toggle_repeat)
-        view.send_button.clicked.connect(self.request_editor)
+        view.monitor.commands.selected.connect(self._load_command)
+        view.monitor.commands.repeat.clicked.connect(self._toggle_repeat)
+        view.monitor.send_button.clicked.connect(self.request_editor)
         view.command_panel.send_requested.connect(self.request)
         view.command_panel.load_requested.connect(self.load_template)
         view.command_panel.save_requested.connect(lambda: view.command_panel.edit(self._draft()))
@@ -39,10 +39,10 @@ class Transmission:
         return Command(
             "",
             "",
-            self.view.send_editor.toPlainText(),
-            self.view.send_mode.currentData(),
-            self.view.line_ending.currentData(),
-            self.view.commands.confirm.isChecked(),
+            self.view.monitor.send_editor.toPlainText(),
+            self.view.monitor.send_mode.currentData(),
+            self.view.monitor.line_ending.currentData(),
+            self.view.monitor.commands.confirm.isChecked(),
         )
 
     def load_template(self, cmd):
@@ -50,40 +50,44 @@ class Transmission:
         if value:
             self._load_command(value)
             if not self.view.monitor.isVisible():
-                self.view.commands.library.setChecked(False)
-                self.view.send_editor.setFocus()
+                self.view.monitor.commands.library.setChecked(False)
+                self.view.monitor.send_editor.setFocus()
 
     def _load_command(self, cmd: Command) -> None:
         if self._repeat_job is not None:
             return
-        self.view.send_editor.setPlainText(cmd.body)
-        self.view.send_mode.setCurrentIndex(self.view.send_mode.findData(cmd.mode))
-        self.view.line_ending.setCurrentIndex(self.view.line_ending.findData(cmd.ending))
-        self.view.commands.confirm.setChecked(cmd.confirm)
-        self.view.send_editor.setFocus()
+        self.view.monitor.send_editor.setPlainText(cmd.body)
+        self.view.monitor.send_mode.setCurrentIndex(self.view.monitor.send_mode.findData(cmd.mode))
+        self.view.monitor.line_ending.setCurrentIndex(
+            self.view.monitor.line_ending.findData(cmd.ending)
+        )
+        self.view.monitor.commands.confirm.setChecked(cmd.confirm)
+        self.view.monitor.send_editor.setFocus()
 
     def _send_controls(self) -> None:
         active = self._repeat_job is not None
         ready = self.view.service.state == ConnectionState.CONNECTED and not self.view._closing
         available = ready and not active and not self._sending
-        self.view.send_button.setEnabled(available)
+        self.view.monitor.send_button.setEnabled(available)
         self.view.command_panel.set_ready(available)
         self.view.command_panel.setEnabled(not active)
-        self.view.commands.repeat.setEnabled(ready and (active or not self._sending))
+        self.view.monitor.commands.repeat.setEnabled(ready and (active or not self._sending))
         self.view.stop_repeat.setVisible(active)
-        self.view.commands.repeat.setChecked(active)
-        self.view.commands.repeat.setText("Stop" if active else "Repeat")
+        self.view.monitor.commands.repeat.setChecked(active)
+        self.view.monitor.commands.repeat.setText("Stop" if active else "Repeat")
         for widget in (
-            self.view.commands.interval,
-            self.view.commands.library,
-            self.view.commands.confirm,
-            self.view.send_mode,
-            self.view.line_ending,
-            self.view.encoding_combo,
+            self.view.monitor.commands.interval,
+            self.view.monitor.commands.library,
+            self.view.monitor.commands.confirm,
+            self.view.monitor.send_mode,
+            self.view.monitor.line_ending,
+            self.view.monitor.encoding_combo,
         ):
             widget.setEnabled(not active)
-        self.view.commands.recent.setEnabled(bool(self.view.commands.history) and not active)
-        self.view.send_editor.setReadOnly(active)
+        self.view.monitor.commands.recent.setEnabled(
+            bool(self.view.monitor.commands.history) and not active
+        )
+        self.view.monitor.send_editor.setReadOnly(active)
 
     def _prepare(self, repeat: bool, cmd: Command) -> tuple[Command, bytes] | None:
         if cmd.parameters:
@@ -92,14 +96,15 @@ class Transmission:
                 "to enter values before sending."
             )
         data = encode_payload(
-            cmd.body, cmd.mode, self.view.encoding_combo.currentText(), cmd.ending
+            cmd.body, cmd.mode, self.view.monitor.encoding_combo.currentText(), cmd.ending
         )
         if cmd.confirm or repeat:
-            prompt = f"Send {len(data)} bytes to {self.view._selected_port()}?"
+            prompt = f"Send {len(data)} bytes to {self.view.connection._selected_port()}?"
             if repeat:
                 prompt = (
-                    f"Repeat {len(data)} bytes on {self.view._selected_port()} with "
-                    f"{self.view.commands.interval.value()} ms between writes until stopped?"
+                    f"Repeat {len(data)} bytes on {self.view.connection._selected_port()} with "
+                    f"{self.view.monitor.commands.interval.value()} ms "
+                    "between writes until stopped?"
                 )
             box = QMessageBox(self.view)
             box.setWindowTitle("Confirm transmission")
@@ -122,7 +127,7 @@ class Transmission:
             self.request(self._draft(), template=False)
 
     def request(self, cmd: Command, *, template=True):
-        if not self.view.send_button.isEnabled():
+        if not self.view.monitor.send_button.isEnabled():
             return
         session = self._session
         try:
@@ -144,9 +149,9 @@ class Transmission:
                 return
             cmd, data = prepared
             await self.view.service.send(data)
-            self.view.commands.remember(cmd)
-            if self.view.clear_after_send.isChecked() and self._draft() == cmd:
-                self.view.send_editor.clear()
+            self.view.monitor.commands.remember(cmd)
+            if self.view.monitor.clear_after_send.isChecked() and self._draft() == cmd:
+                self.view.monitor.send_editor.clear()
         finally:
             self._sending = False
             self._send_controls()
@@ -182,9 +187,9 @@ class Transmission:
                 return
             cmd, data = job
             await self.view.service.send(data)
-            self.view.commands.remember(cmd)
+            self.view.monitor.commands.remember(cmd)
             if self._repeat_job is job:
-                self._repeat_timer.start(self.view.commands.interval.value())
+                self._repeat_timer.start(self.view.monitor.commands.interval.value())
         finally:
             self._sending = False
             if self._repeat_job is job and not self._repeat_timer.isActive():

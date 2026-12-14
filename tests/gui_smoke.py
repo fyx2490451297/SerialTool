@@ -49,17 +49,17 @@ async def wait_for_received(window: MainWindow, byte_count: int) -> None:
         check()
         async with asyncio.timeout(5):
             await ready.wait()
-            window.terminal.flush()
+            window.monitor.terminal.flush()
     finally:
         window.service.data_received.disconnect(check)
 
 
 def exercise_stream_display(window: MainWindow) -> None:
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     stamp = "2026-11-25T08:48:22.135+08:00"
     window._on_data("RX", b"[", stamp)
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == "[08:48:22.135] RX  ["
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == "[08:48:22.135] RX  ["
     chunks = (
         b"89011] [INFO] ADC samp",
         b"les: ADC0=6675 ADC1=667",
@@ -69,88 +69,88 @@ def exercise_stream_display(window: MainWindow) -> None:
     )
     for chunk in chunks:
         window._on_data("RX", chunk, "2026-11-25T08:48:22.140+08:00")
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == (
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == (
         "[08:48:22.135] RX  [89011] [INFO] ADC samples: "
         "ADC0=6675 ADC1=6674 pairs=22249728 DMA exceptions=0\n"
     )
     window._on_data("RX", b"one\r\ntwo\n\nthree", stamp)
-    window.terminal.flush()
-    assert window.terminal.toPlainText().endswith(
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText().endswith(
         "[08:48:22.135] RX  one\n"
         "[08:48:22.135] RX  two\n"
         "[08:48:22.135] RX  \n"
         "[08:48:22.135] RX  three"
     )
 
-    window._clear_terminal()
-    window.timestamps.setChecked(False)
+    window.monitor._clear_terminal()
+    window.monitor.timestamps.setChecked(False)
     for chunk in (b"a", b"b\r", b"\nc\n"):
         window._on_data("RX", chunk, stamp)
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == "RX  ab\nRX  c\n"
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == "RX  ab\nRX  c\n"
 
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     for byte in "串口\r\n".encode():
         window._on_data("RX", bytes([byte]), stamp)
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == "RX  串口\n"
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == "RX  串口\n"
 
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     window._on_data("RX", b"partial\xe4", stamp)
     window._on_state_changed(ConnectionState.DISCONNECTED)
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == "RX  partial\ufffd"
-    window._clear_terminal()
-    window.timestamps.setChecked(True)
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == "RX  partial\ufffd"
+    window.monitor._clear_terminal()
+    window.monitor.timestamps.setChecked(True)
 
 
 async def exercise_display_batch(window: MainWindow) -> None:
     stamp = "2026-12-01T12:00:00.000+08:00"
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     ready = asyncio.Event()
-    window.terminal.textChanged.connect(ready.set)
+    window.monitor.terminal.textChanged.connect(ready.set)
     try:
         window._on_data("RX", b"one", stamp)
         window._on_data("RX", b" two", stamp)
         await asyncio.wait_for(ready.wait(), 2)
-        assert window.terminal.toPlainText() == "[12:00:00.000] RX  one two"
+        assert window.monitor.terminal.toPlainText() == "[12:00:00.000] RX  one two"
         window._on_data("TX", b"reply", stamp)
         window._on_data("RX", b"ok", stamp)
-        window.terminal.flush()
-        assert window.terminal.toPlainText().endswith(
+        window.monitor.terminal.flush()
+        assert window.monitor.terminal.toPlainText().endswith(
             "\n[12:00:00.000] TX  reply\n[12:00:00.000] RX  ok"
         )
         window._on_data("RX", b"discard on clear", stamp)
-        window._clear_terminal()
-        window.terminal.flush()
-        assert window.terminal.toPlainText() == ""
+        window.monitor._clear_terminal()
+        window.monitor.terminal.flush()
+        assert window.monitor.terminal.toPlainText() == ""
     finally:
-        window.terminal.textChanged.disconnect(ready.set)
+        window.monitor.terminal.textChanged.disconnect(ready.set)
 
 
 async def exercise_log_colors(window: MainWindow) -> None:
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     stamp = "2026-11-25T08:53:00.000+08:00"
     window._on_data("RX", b"[90011] [WA", stamp)
     window._on_data("RX", b"RN] temperature high\r\n", stamp)
     window._on_data("RX", b"[ERROR] command failed\n", stamp)
     window._on_data("RX", b"[INFO] warning word in the body\n", stamp)
-    window.terminal.flush()
+    window.monitor.terminal.flush()
     await asyncio.sleep(0.01)
-    block = window.terminal.document().firstBlock()
+    block = window.monitor.terminal.document().firstBlock()
     for level in ("WARNING", "ERROR", "INFO"):
         ranges = block.layout().formats()
         assert ranges
         assert ranges[0].format.foreground().color().name() == LOG_LEVEL_COLORS[level]
         assert ranges[0].length == block.length() - 1
         block = block.next()
-    window.terminal.flush()
-    assert window.terminal.toPlainText().count("temperature high") == 1
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText().count("temperature high") == 1
     window._toggle_theme()
-    window.terminal.flush()
+    window.monitor.terminal.flush()
     await asyncio.sleep(0.01)
-    block = window.terminal.document().firstBlock()
+    block = window.monitor.terminal.document().firstBlock()
     for level in ("WARNING", "ERROR", "INFO"):
         ranges = block.layout().formats()
         assert ranges
@@ -158,11 +158,11 @@ async def exercise_log_colors(window: MainWindow) -> None:
         block = block.next()
     window._toggle_theme()
     await asyncio.sleep(0.01)
-    window._clear_terminal()
+    window.monitor._clear_terminal()
 
 
 def exercise_plot_window(window: MainWindow) -> None:
-    window.plot_button.click()
+    window.monitor.plot_button.click()
     assert window.plot_window.isVisible()
     window._on_data("RX", b">ch1:1.", "2026-12-01T12:00:00.000+08:00")
     window._on_data("RX", b"25,ch2:-3.5\r\n>ch1:2.5,ch2:-1.0\n", "2026-12-01T12:00:00.100+08:00")
@@ -210,8 +210,8 @@ def exercise_plot_window(window: MainWindow) -> None:
     plot.background.setChecked(False)
     window._on_data("RX", b">n0:77\n", stamp)
     assert plot.canvas.series["n0"].last_value == 55
-    window.terminal.flush()
-    assert ">n0:77" in window.terminal.toPlainText()
+    window.monitor.terminal.flush()
+    assert ">n0:77" in window.monitor.terminal.toPlainText()
     plot.show()
     window._on_data("RX", b">n0:88\n", stamp)
     assert plot.canvas.series["n0"].last_value == 88
@@ -220,7 +220,7 @@ def exercise_plot_window(window: MainWindow) -> None:
     plot.background.setChecked(True)
     plot.close()
     window._on_state_changed(ConnectionState.DISCONNECTED)
-    window._clear_terminal()
+    window.monitor._clear_terminal()
 
 
 async def exercise_measurements(window: MainWindow, directory: Path) -> None:
@@ -301,11 +301,11 @@ async def exercise_measurements(window: MainWindow, directory: Path) -> None:
     assert "Different segments" in plot.readout.text()
     plot.mode.setCurrentIndex(0)
     plot.close()
-    window._clear_terminal()
+    window.monitor._clear_terminal()
 
 
 async def exercise_commands(window: MainWindow, root: Path) -> None:
-    bar = window.commands
+    bar = window.monitor.commands
     assert not bar.repeat.isChecked()
     port = window.service._serial
     assert window.duration.text().count(":") == 2
@@ -314,15 +314,15 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
         return_value=[SimpleNamespace(device="COM8", description="New", vid=4660, pid=171)],
     ):
         await window._refresh_ports(auto=True)
-        assert window._selected_port() == "COM3"
-        assert "not detected" in window.port_combo.currentText()
-        assert "VID:1234 PID:00AB" in window.port_combo.itemText(0)
+        assert window.connection._selected_port() == "COM3"
+        assert "not detected" in window.connection.port_combo.currentText()
+        assert "VID:1234 PID:00AB" in window.connection.port_combo.itemText(0)
         assert window.service._serial is port
     await window._refresh_ports(auto=True)
-    assert window._selected_port() == "COM3"
-    assert "Test device" in window.port_combo.toolTip()
+    assert window.connection._selected_port() == "COM3"
+    assert "Test device" in window.connection.port_combo.toolTip()
 
-    window.send_editor.setPlainText("GET ${id}")
+    window.monitor.send_editor.setPlainText("GET ${id}")
     panel = window.command_panel
     window.resize(1220, 820)
     bar.library.click()
@@ -366,14 +366,14 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert path.read_text(encoding="utf8") == export.read_text(encoding="utf8")
     with patch.object(QInputDialog, "getText", return_value=("FE", True)):
         panel.cards[0].load.trigger()
-    assert window.send_editor.toPlainText() == "A0 FE"
+    assert window.monitor.send_editor.toPlainText() == "A0 FE"
     assert bar.confirm.isChecked()
     with patch.object(QMessageBox, "exec", return_value=buttons.No):
-        window.send_button.click()
+        window.monitor.send_button.click()
         bar.repeat.click()
     assert not port.transmitted and not bar.history and not bar.repeat.isChecked()
-    window.send_editor.setPlainText("unsent draft")
-    window.clear_after_send.setChecked(True)
+    window.monitor.send_editor.setPlainText("unsent draft")
+    window.monitor.clear_after_send.setChecked(True)
     with patch.object(QInputDialog, "getText", return_value=("FE", True)):
         with patch.object(QMessageBox, "exec", return_value=buttons.No):
             panel.cards[0].send.click()
@@ -383,14 +383,14 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
             assert not panel.cards[0].send.isEnabled()
             panel.cards[0].send.click()
     await asyncio.gather(*tuple(window._tasks))
-    assert window.send_editor.toPlainText() == "unsent draft"
-    window.clear_after_send.setChecked(False)
+    assert window.monitor.send_editor.toPlainText() == "unsent draft"
+    window.monitor.clear_after_send.setChecked(False)
     await asyncio.gather(*tuple(window._tasks))
     assert port.transmitted == b"\xa0\xfe\r\n"
-    window.send_editor.clear()
+    window.monitor.send_editor.clear()
     bar._populate_history()
     bar.history_menu.actions()[0].trigger()
-    assert window.send_editor.toPlainText() == "A0 FE"
+    assert window.monitor.send_editor.toPlainText() == "A0 FE"
     assert bar.confirm.isChecked() and len(port.transmitted) == 4
 
     window.tx._load_command(Command("read", "G", "GET", "text", "lf", False))
@@ -405,7 +405,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     window.service.data_received.connect(sent)
     with patch.object(QMessageBox, "exec", return_value=buttons.Yes):
         bar.repeat.click()
-        assert not window.send_button.isEnabled() and not panel.cards[0].send.isEnabled()
+        assert not window.monitor.send_button.isEnabled() and not panel.cards[0].send.isEnabled()
         await asyncio.wait_for(twice.wait(), 3)
         window.service.data_received.disconnect(sent)
         assert port.transmitted == b"\xa0\xfe\r\nGET\nGET\n"
@@ -456,14 +456,14 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
 
 
 def exercise_inspector(window):
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     stamp = "2026-12-14T10:15:30.100+08:00"
     window._on_data("RX", b"[INFO] Start\n[ERROR] Temp 42\n[WARN] Temp 43\n", stamp)
     window._on_data("TX", b"GET TEMP\n", stamp)
     window._append_system("Test")
-    original = window.terminal.toPlainText()
-    window.find_button.click()
-    search = window.inspector
+    original = window.monitor.terminal.toPlainText()
+    window.monitor.find_button.click()
+    search = window.monitor.inspector
     assert search.model.rowCount() == 5 and "Errors (all): 1" in search.status.text()
     search.query.setText("temp")
     search.refresh()
@@ -479,9 +479,9 @@ def exercise_inspector(window):
     search.refresh()
     assert search.model.rowCount() == 2
     search.step(1)
-    assert "42" in window.terminal.textCursor().selectedText()
+    assert "42" in window.monitor.terminal.textCursor().selectedText()
     search.step(-1)
-    assert "43" in window.terminal.textCursor().selectedText()
+    assert "43" in window.monitor.terminal.textCursor().selectedText()
     search.mark.click()
     search.marked.setChecked(True)
     assert search.model.rowCount() == 1
@@ -495,60 +495,66 @@ def exercise_inspector(window):
     assert search.model.rowCount() == 1
     search.mark.click()
     assert search.model.rowCount() == 0
-    assert window.terminal.toPlainText() == original
+    assert window.monitor.terminal.toPlainText() == original
     search.close()
     search.clear_filters()
-    window._clear_terminal()
+    window.monitor._clear_terminal()
 
 
 async def exercise_profiles(window, root):
     profiles = window.profiles
     assert profiles.current == ""
-    window.baud_combo.setCurrentText("921600")
-    window.encoding_combo.setCurrentText("gb18030")
+    window.connection.baud_combo.setCurrentText("921600")
+    window.monitor.encoding_combo.setCurrentText("gb18030")
     window.log_directory = root / "motor"
-    window.port_combo.setCurrentIndex(window.port_combo.findData("COM3"))
+    window.connection.port_combo.setCurrentIndex(window.connection.port_combo.findData("COM3"))
     cmd = Command("Status", "Motor", "STATUS", "text", "crlf", True)
     assert window.command_panel._store([cmd])
     plot = window.plot_window
     plot.window_combo.setCurrentIndex(3)
     window._on_data("RX", b">Iq:4\n", "2026-12-14T01:00:00.000+08:00")
     plot.set_scale("Iq", Scale("A", 0.01, 0, True, "#008888"))
-    window.recording_checkbox.setChecked(True)
-    window.raw_checkbox.setChecked(True)
-    window.send_editor.setPlainText("not sent")
+    window.connection.recording_checkbox.setChecked(True)
+    window.connection.raw_checkbox.setChecked(True)
+    window.monitor.send_editor.setPlainText("not sent")
     with patch.object(QInputDialog, "getText", return_value=("Power", True)):
         profiles.create()
     await asyncio.gather(*tuple(window._tasks))
     assert profiles.current and profiles.combo.currentText() == "Power"
     assert window.service._serial is None and not window.command_panel.commands
-    assert not window.recording_checkbox.isChecked() and not window.raw_checkbox.isChecked()
-    assert not window.commands.repeat.isChecked() and not window.send_editor.toPlainText()
+    assert (
+        not window.connection.recording_checkbox.isChecked()
+        and not window.connection.raw_checkbox.isChecked()
+    )
+    assert (
+        not window.monitor.commands.repeat.isChecked()
+        and not window.monitor.send_editor.toPlainText()
+    )
     assert not plot.canvas.series and plot.window_combo.currentData() == 500
-    assert window.baud_combo.currentText() == "115200"
-    assert window.encoding_combo.currentText() == "utf-8"
-    window.baud_combo.setCurrentText("460800")
+    assert window.connection.baud_combo.currentText() == "115200"
+    assert window.monitor.encoding_combo.currentText() == "utf-8"
+    window.connection.baud_combo.setCurrentText("460800")
     window.log_directory = root / "power"
     profiles.requested.emit("")
     await asyncio.gather(*tuple(window._tasks))
-    assert window.baud_combo.currentText() == "921600"
-    assert window.encoding_combo.currentText() == "gb18030"
+    assert window.connection.baud_combo.currentText() == "921600"
+    assert window.monitor.encoding_combo.currentText() == "gb18030"
     assert window.log_directory == root / "motor"
     assert window.command_panel.commands == [cmd]
-    assert window._selected_port() == "COM3"
+    assert window.connection._selected_port() == "COM3"
     assert plot.window_combo.currentData() == 1000
     window._on_data("RX", b">Iq:5\n", "2026-12-14T01:00:00.000+08:00")
     assert plot.canvas.series["Iq"].scale == Scale("A", 0.01, 0, True, "#008888")
     assert not window.service.capturing and not window.service.recording
     assert not (root / "motor").exists()
-    window.encoding_combo.setCurrentText("utf-8")
+    window.monitor.encoding_combo.setCurrentText("utf-8")
     window.command_panel._store([])
-    window._clear_terminal()
+    window.monitor._clear_terminal()
     plot.clear()
 
 
 async def exercise_protocol(window: MainWindow, root: Path):
-    window.protocol_button.click()
+    window.monitor.protocol_button.click()
     dialog = window.protocol
     assert dialog.isVisible() and not dialog.active
     dialog.preview()
@@ -569,14 +575,14 @@ async def exercise_protocol(window: MainWindow, root: Path):
     assert not dialog.active and dialog.draft().idle_ms == 80
     dialog.enable.setChecked(True)
     dialog.apply_button.click()
-    assert dialog.active and window.protocol_button.isChecked()
+    assert dialog.active and window.monitor.protocol_button.isChecked()
     window.profiles.combo.activated.emit(window.profiles.combo.findText("Power"))
     assert not dialog.active
     window.profiles.combo.activated.emit(0)
     await asyncio.gather(*tuple(window._tasks))
     assert dialog.active and dialog.parser.protocol.idle_ms == 80
     window.log_directory = root / "binary"
-    window.raw_checkbox.setChecked(True)
+    window.connection.raw_checkbox.setChecked(True)
     await window._toggle_connection()
     serial = window.service._serial
     plot = window.plot_window
@@ -585,7 +591,7 @@ async def exercise_protocol(window: MainWindow, root: Path):
     good = bytes.fromhex("AA 55 07 01 D2 04 83 FF 6A 09 05 8D 0D 0A")
     bad = good[:5] + b"\x05" + good[6:]
     raw = b">fake:88\n" + bad + good
-    window.pause.setChecked(True)
+    window.monitor.pause.setChecked(True)
     serial.feed(raw[:-4])
     await wait_for_received(window, len(raw) - 4)
     assert dialog.parser.stats.crc == 1 and dialog.parser.stats.valid == 0
@@ -609,7 +615,7 @@ async def exercise_protocol(window: MainWindow, root: Path):
     await asyncio.wait_for(ready.wait(), 3)
     assert dialog.parser.stats.truncated == 1 and len(plot.snapshot()["Iq"][1]) == 2
     await window._toggle_connection()
-    window.raw_checkbox.setChecked(False)
+    window.connection.raw_checkbox.setChecked(False)
     db = sqlite3.connect(window.service.capture_path)
     try:
         assert (
@@ -640,19 +646,19 @@ async def exercise_protocol(window: MainWindow, root: Path):
     assert not dialog.active
     window._on_data("RX", b">text:1\n", stamp)
     assert set(plot.canvas.series) == {"text"}
-    window.pause.setChecked(False)
+    window.monitor.pause.setChecked(False)
     plot.clear()
     plot.close()
     dialog.close()
-    window._clear_terminal()
+    window.monitor._clear_terminal()
 
 
 async def exercise(window: MainWindow, directory: Path) -> None:
     window.show()
     await asyncio.sleep(0.1)
     await asyncio.gather(*tuple(window._tasks))
-    assert not window.port_combo.isEditable()
-    assert window.baud_combo.isEditable()
+    assert not window.connection.port_combo.isEditable()
+    assert window.connection.baud_combo.isEditable()
     original_size = window.size()
     window.resize(original_size.width() + 100, original_size.height() + 100)
     assert window.size() != original_size
@@ -661,47 +667,49 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.resize(800, 560)
     await asyncio.sleep(0)
     assert not window.sidebar.isVisible() and window.monitor.isVisible()
-    window.sidebar_button.click()
+    window.monitor.sidebar_button.click()
     assert window.sidebar.isVisible() and not window.monitor.isVisible()
-    window.back_button.click()
+    window.connection.back_button.click()
     assert window.monitor.isVisible()
     window.resize(1220, 820)
     await asyncio.sleep(0)
     assert window.sidebar.isVisible()
-    window.sidebar_button.click()
+    window.monitor.sidebar_button.click()
     assert not window.sidebar.isVisible()
-    window.sidebar_button.click()
+    window.monitor.sidebar_button.click()
     await asyncio.sleep(0)
-    sidebar = window.connect_button.parentWidget()
-    monitor = window.terminal.parentWidget()
+    sidebar = window.connection.connect_button.parentWidget()
+    monitor = window.monitor.terminal.parentWidget()
     assert window.sidebar.geometry().right() < monitor.geometry().left()
     sidebar_width = sidebar.width()
     for widget in (
-        window.port_combo,
-        window.flow_control,
-        window.connect_button,
-        window.recording_checkbox,
-        window.choose_directory_button,
+        window.connection.port_combo,
+        window.connection.flow_control,
+        window.connection.connect_button,
+        window.connection.recording_checkbox,
+        window.connection.choose_directory_button,
     ):
         assert sidebar.contentsRect().contains(widget.geometry())
-    assert window.terminal.height() > window.send_editor.height()
-    directory_text = window.directory_label.toolTip()
+    assert window.monitor.terminal.height() > window.monitor.send_editor.height()
+    directory_text = window.connection.directory_label.toolTip()
     long_directory = "C:\\" + "long-folder-name\\" * 30 + "logs"
-    window.directory_label.setText(long_directory)
+    window.connection.directory_label.setText(long_directory)
     await asyncio.sleep(0)
-    assert window.directory_label.toolTip() == long_directory
-    assert window.directory_label.text() != long_directory
-    assert window.directory_label.text().endswith("logs")
+    assert window.connection.directory_label.toolTip() == long_directory
+    assert window.connection.directory_label.text() != long_directory
+    assert window.connection.directory_label.text().endswith("logs")
     assert (
-        window.directory_label.fontMetrics().horizontalAdvance(window.directory_label.text())
-        <= window.directory_label.contentsRect().width()
+        window.connection.directory_label.fontMetrics().horizontalAdvance(
+            window.connection.directory_label.text()
+        )
+        <= window.connection.directory_label.contentsRect().width()
     )
     assert sidebar.width() == sidebar_width
-    assert sidebar.contentsRect().contains(window.choose_directory_button.geometry())
-    window.directory_label.setText(directory_text)
+    assert sidebar.contentsRect().contains(window.connection.choose_directory_button.geometry())
+    window.connection.directory_label.setText(directory_text)
     window.grab()
-    window.port_combo.showPopup()
-    window.port_combo.hidePopup()
+    window.connection.port_combo.showPopup()
+    window.connection.port_combo.hidePopup()
     await exercise_profiles(window, directory.parent)
     await exercise_protocol(window, directory.parent)
     exercise_inspector(window)
@@ -711,35 +719,35 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     exercise_plot_window(window)
     await exercise_measurements(window, directory.parent)
     window.log_directory = directory
-    assert window.port_combo.count() == 1
-    window.port_combo.setCurrentIndex(window.port_combo.findData("COM3"))
+    assert window.connection.port_combo.count() == 1
+    window.connection.port_combo.setCurrentIndex(window.connection.port_combo.findData("COM3"))
     await window._refresh_ports()
-    assert window._selected_port() == "COM3"
-    window.baud_combo.setCurrentText("250000")
-    window.line_ending.setCurrentIndex(window.line_ending.findData("none"))
-    window.encoding_combo.setCurrentText("utf-8")
+    assert window.connection._selected_port() == "COM3"
+    window.connection.baud_combo.setCurrentText("250000")
+    window.monitor.line_ending.setCurrentIndex(window.monitor.line_ending.findData("none"))
+    window.monitor.encoding_combo.setCurrentText("utf-8")
     await window._toggle_connection()
-    assert window.send_button.isEnabled()
+    assert window.monitor.send_button.isEnabled()
     await exercise_commands(window, directory.parent)
-    window.send_editor.setPlainText("串口收发测试")
-    window.send_button.click()
+    window.monitor.send_editor.setPlainText("串口收发测试")
+    window.monitor.send_button.click()
     await asyncio.gather(*tuple(window._tasks))
     window.service._serial.feed("串口接收测试".encode())
     payload_size = len("串口收发测试".encode())
     await wait_for_received(window, payload_size)
-    assert "串口收发测试" in window.terminal.toPlainText()
-    assert "串口接收测试" in window.terminal.toPlainText()
+    assert "串口收发测试" in window.monitor.terminal.toPlainText()
+    assert "串口接收测试" in window.monitor.terminal.toPlainText()
     assert window._tx_bytes == payload_size
     assert not window.service.recording
-    assert not window.recording_checkbox.isChecked()
+    assert not window.connection.recording_checkbox.isChecked()
     assert window._log_path is None
     assert not await asyncio.to_thread(directory.exists)
     assert not window.profiles.isEnabled()
-    window.raw_checkbox.setChecked(True)
+    window.connection.raw_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.capturing and not window.service.recording
     capture = window.service.capture_path
-    window.recording_checkbox.setChecked(True)
+    window.connection.recording_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.recording
     first_log = window._log_path
@@ -759,36 +767,36 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     plot.pause_button.click()
     assert plot.canvas.series["current"].last_value == 2
 
-    window.send_mode.setCurrentIndex(window.send_mode.findData("hex"))
-    window.display_mode.setCurrentIndex(window.display_mode.findData("hex"))
-    window.send_editor.setPlainText("00 A0 FF")
-    window.send_button.click()
+    window.monitor.send_mode.setCurrentIndex(window.monitor.send_mode.findData("hex"))
+    window.monitor.display_mode.setCurrentIndex(window.monitor.display_mode.findData("hex"))
+    window.monitor.send_editor.setPlainText("00 A0 FF")
+    window.monitor.send_button.click()
     await asyncio.gather(*tuple(window._tasks))
     window.service._serial.feed(b"\x00\xa0\xff")
     await wait_for_received(window, payload_size + 3)
-    assert "00 A0 FF" in window.terminal.toPlainText()
-    window.recording_checkbox.setChecked(False)
+    assert "00 A0 FF" in window.monitor.terminal.toPlainText()
+    window.connection.recording_checkbox.setChecked(False)
     await asyncio.gather(*tuple(window._tasks))
     assert not window.service.recording
-    window.send_editor.setPlainText("55")
-    window.send_button.click()
+    window.monitor.send_editor.setPlainText("55")
+    window.monitor.send_button.click()
     await asyncio.gather(*tuple(window._tasks))
     window.service._serial.feed(b"\x55")
     await wait_for_received(window, payload_size + 4)
-    window.recording_checkbox.setChecked(True)
+    window.connection.recording_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.recording
     assert window._log_path != first_log
-    window.pause.setChecked(True)
-    before = window.terminal.toPlainText()
-    window.send_editor.setPlainText("12 34")
-    window.send_button.click()
+    window.monitor.pause.setChecked(True)
+    before = window.monitor.terminal.toPlainText()
+    window.monitor.send_editor.setPlainText("12 34")
+    window.monitor.send_button.click()
     await asyncio.gather(*tuple(window._tasks))
     window.service._serial.feed(b"\x12\x34")
     await wait_for_received(window, payload_size + 6)
-    window.terminal.flush()
-    assert window.terminal.toPlainText() == before
-    window.raw_checkbox.setChecked(False)
+    window.monitor.terminal.flush()
+    assert window.monitor.terminal.toPlainText() == before
+    window.connection.raw_checkbox.setChecked(False)
     await asyncio.gather(*tuple(window._tasks))
     assert not window.service.capturing and window.service.recording
     db = sqlite3.connect(capture)
@@ -798,9 +806,9 @@ async def exercise(window: MainWindow, directory: Path) -> None:
         assert b"".join(b for d, b in chunks if d == "RX").endswith(b"\x00\xa0\xff\x55\x12\x34")
     finally:
         db.close()
-    window._clear_terminal()
-    window.send_editor.setPlainText("AB CD")
-    window.send_button.click()
+    window.monitor._clear_terminal()
+    window.monitor.send_editor.setPlainText("AB CD")
+    window.monitor.send_button.click()
     window.close()
     await window.finished.wait()
     assert window._log_path is not None
@@ -822,20 +830,25 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     if restored.screen().availableGeometry().width() >= restored.minimumWidth():
         assert restored.screen().availableGeometry().contains(restored.frameGeometry())
     assert restored.command_panel.commands[0].name == "Ping"
-    assert not restored.commands.history and not restored.commands.repeat.isChecked()
+    assert (
+        not restored.monitor.commands.history and not restored.monitor.commands.repeat.isChecked()
+    )
     assert restored.service._serial is None
     restored.profiles.combo.activated.emit(restored.profiles.combo.findText("Power"))
-    assert restored.baud_combo.currentText() == "460800"
+    assert restored.connection.baud_combo.currentText() == "460800"
     assert not restored.command_panel.commands
-    restored.raw_checkbox.setChecked(True)
-    restored.recording_checkbox.setChecked(True)
+    restored.connection.raw_checkbox.setChecked(True)
+    restored.connection.recording_checkbox.setChecked(True)
     restored.close()
     await restored.finished.wait()
     reopened = MainWindow(window._settings)
     assert reopened.profiles.combo.currentText() == "Power"
-    assert reopened.baud_combo.currentText() == "460800"
-    assert not reopened.raw_checkbox.isChecked() and not reopened.recording_checkbox.isChecked()
-    assert not reopened.commands.repeat.isChecked() and not reopened.service.capturing
+    assert reopened.connection.baud_combo.currentText() == "460800"
+    assert (
+        not reopened.connection.raw_checkbox.isChecked()
+        and not reopened.connection.recording_checkbox.isChecked()
+    )
+    assert not reopened.monitor.commands.repeat.isChecked() and not reopened.service.capturing
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
         reopened.profiles.remove_project()
     assert reopened.profiles.combo.count() == 1 and reopened.profiles.current == ""
@@ -871,7 +884,7 @@ def main() -> None:
             loop = QEventLoop(app)
             asyncio.set_event_loop(loop)
             window = MainWindow(settings)
-            assert window.port_combo.count() == 0
+            assert window.connection.port_combo.count() == 0
             with (
                 loop,
                 patch("serial.Serial", FakeSerial),
