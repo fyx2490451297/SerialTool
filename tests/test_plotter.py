@@ -1,6 +1,6 @@
 import pytest
 
-from serialtool.core.plotter import PlotPoint, PlotStreamParser, parse_plot_line
+from serialtool.core.plot.parser import PlotPoint, PlotStreamParser, parse_plot_line
 
 
 @pytest.mark.parametrize(

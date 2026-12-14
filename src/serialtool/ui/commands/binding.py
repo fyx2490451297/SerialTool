@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QMessageBox
 from serialtool.core.codec import encode_payload
 from serialtool.core.commands import Command
 from serialtool.core.models import ConnectionState, SerialToolError
-from serialtool.ui.command_dialog import resolve
+from serialtool.ui.commands.editor import resolve
 
 if TYPE_CHECKING:
     from serialtool.ui.main_window import MainWindow

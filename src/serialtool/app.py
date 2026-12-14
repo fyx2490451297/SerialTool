@@ -7,8 +7,8 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 from qasync import QEventLoop
 
+from serialtool.ui.common.theme import ASSETS_DIR
 from serialtool.ui.main_window import MainWindow
-from serialtool.ui.theme import ASSETS_DIR
 
 
 def main() -> None:

@@ -1,7 +1,7 @@
 import pytest
 
-from serialtool.core.plot_axis import PlotAxis
-from serialtool.core.plotter import PlotPoint
+from serialtool.core.plot.axis import PlotAxis
+from serialtool.core.plot.parser import PlotPoint
 
 
 def test_rollback_stitches_new_segment_and_duplicates_keep_position():

@@ -1,7 +1,7 @@
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 
 from serialtool.core.log_levels import detect_log_level
-from serialtool.ui.theme import LOG_LEVEL_COLORS
+from serialtool.ui.common.theme import LOG_LEVEL_COLORS
 
 
 class LogHighlighter(QSyntaxHighlighter):

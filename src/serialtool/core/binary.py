@@ -6,7 +6,7 @@ import struct
 import zlib
 from dataclasses import asdict, dataclass
 
-from serialtool.core.plotter import PlotPoint
+from serialtool.core.plot.parser import PlotPoint
 
 TYPES = {
     "u8": "B",

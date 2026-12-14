@@ -32,9 +32,9 @@ from qasync import QEventLoop  # noqa: E402
 from serialtool.core.binary import Field, Protocol  # noqa: E402
 from serialtool.core.commands import Command, dump_commands  # noqa: E402
 from serialtool.core.models import ConnectionState  # noqa: E402
-from serialtool.core.plot_analysis import Scale  # noqa: E402
+from serialtool.core.plot.analysis import Scale  # noqa: E402
+from serialtool.ui.common.theme import LOG_LEVEL_COLORS  # noqa: E402
 from serialtool.ui.main_window import MainWindow  # noqa: E402
-from serialtool.ui.theme import LOG_LEVEL_COLORS  # noqa: E402
 
 
 async def wait_for_received(window: MainWindow, byte_count: int) -> None:

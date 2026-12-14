@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from serialtool.core.plot_analysis import Sample, Scale, measure, viewport, write_csv
+from serialtool.core.plot.analysis import Sample, Scale, measure, viewport, write_csv
 
 
 def sample(frame, value, segment=0):
@@ -72,7 +72,7 @@ def test_export_failure_keeps_existing_file(tmp_path, monkeypatch):
     def locked(*args):
         raise PermissionError("in use")
 
-    monkeypatch.setattr("serialtool.core.plot_analysis.os.replace", locked)
+    monkeypatch.setattr("serialtool.core.plot.analysis.os.replace", locked)
     with pytest.raises(PermissionError):
         write_csv(path, "frame", "frame", {"x": (Scale(), [sample(0, 1)])})
     assert path.read_text(encoding="utf8") == "original"

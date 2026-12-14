@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 
 from serialtool.core.binary import ROLES, TYPES, BinaryParser, Field, Protocol
 from serialtool.core.models import SerialToolError
-from serialtool.ui.theme import apply_window_titlebar_theme
+from serialtool.ui.common.theme import apply_window_titlebar_theme
 
 SAMPLE = "AA 55 07 01 D2 04 83 FF 6A 09 05 8D 0D 0A"
 

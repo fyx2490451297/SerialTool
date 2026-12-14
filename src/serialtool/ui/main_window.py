@@ -41,25 +41,31 @@ from serialtool.core.models import (
     SerialConfig,
     SerialToolError,
 )
-from serialtool.core.plot_analysis import Snapshot, write_csv
-from serialtool.core.plotter import PlotStreamParser
+from serialtool.core.plot.analysis import Snapshot, write_csv
+from serialtool.core.plot.parser import PlotStreamParser
 from serialtool.services.serial_service import SerialService
-from serialtool.ui.command_bar import CommandBar
-from serialtool.ui.command_panel import CommandPanel
-from serialtool.ui.log_inspector import LogInspector
-from serialtool.ui.plot_window import PlotWindow
-from serialtool.ui.profiles import Profiles
-from serialtool.ui.protocol_window import ProtocolWindow
-from serialtool.ui.terminal import Terminal
-from serialtool.ui.theme import (
+from serialtool.ui.commands.binding import Transmission
+from serialtool.ui.commands.panel import CommandPanel
+from serialtool.ui.commands.send_bar import CommandBar
+from serialtool.ui.common.theme import (
     DEFAULT_THEME,
     Theme,
     apply_window_titlebar_theme,
     get_theme,
     load_tinted_icon,
 )
-from serialtool.ui.transmission import Transmission
-from serialtool.ui.widgets import ElidedLabel, make_combo, make_divider, make_label, make_pill
+from serialtool.ui.common.widgets import (
+    ElidedLabel,
+    make_combo,
+    make_divider,
+    make_label,
+    make_pill,
+)
+from serialtool.ui.connection.profiles import Profiles
+from serialtool.ui.logging.inspector import LogInspector
+from serialtool.ui.monitor.terminal import Terminal
+from serialtool.ui.plot.window import PlotWindow
+from serialtool.ui.protocol.window import ProtocolWindow
 
 logger = logging.getLogger(__name__)
 

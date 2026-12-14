@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import QPlainTextEdit
 
 from serialtool.core.codec import DisplayDecoder, visible_controls
 from serialtool.services.journal import timestamp
-from serialtool.ui.log_highlighter import LogHighlighter
+from serialtool.ui.monitor.highlighter import LogHighlighter
 
 
 class Terminal(QPlainTextEdit):

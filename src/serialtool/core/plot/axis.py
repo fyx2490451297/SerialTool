@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from serialtool.core.plotter import PlotPoint
+from serialtool.core.plot.parser import PlotPoint
 
 MAX_CHANNELS = 32
 MAX_CHANNEL_LENGTH = 64

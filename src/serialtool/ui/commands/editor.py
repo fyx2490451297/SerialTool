@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from serialtool.core.commands import Command, render
-from serialtool.ui.widgets import make_combo
+from serialtool.ui.common.widgets import make_combo
 
 
 def resolve(parent, cmd: Command) -> Command | None:

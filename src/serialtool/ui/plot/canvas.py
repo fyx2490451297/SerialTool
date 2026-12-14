@@ -21,10 +21,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from serialtool.core.plot_analysis import Sample, Scale, viewport
-from serialtool.core.plot_axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
-from serialtool.core.plotter import PlotPoint
-from serialtool.ui.theme import (
+from serialtool.core.plot.analysis import Sample, Scale, viewport
+from serialtool.core.plot.axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
+from serialtool.core.plot.parser import PlotPoint
+from serialtool.ui.common.theme import (
     Theme,
 )
 

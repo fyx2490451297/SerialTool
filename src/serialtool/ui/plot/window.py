@@ -34,17 +34,17 @@ from PyQt6.QtWidgets import (
 )
 
 from serialtool.core.binary import Protocol
-from serialtool.core.plot_analysis import Scale, Snapshot, measure
-from serialtool.core.plot_axis import PlotAxis
-from serialtool.core.plotter import PlotPoint
-from serialtool.ui.plot_canvas import PlotCanvas, PlotSeries, format_tick
-from serialtool.ui.theme import (
+from serialtool.core.plot.analysis import Scale, Snapshot, measure
+from serialtool.core.plot.axis import PlotAxis
+from serialtool.core.plot.parser import PlotPoint
+from serialtool.ui.common.theme import (
     DEFAULT_THEME,
     Theme,
     apply_window_titlebar_theme,
     get_theme,
     load_tinted_icon,
 )
+from serialtool.ui.plot.canvas import PlotCanvas, PlotSeries, format_tick
 
 WINDOW_SIZE_OPTIONS = (100, 200, 500, 1000, 2000)
 
