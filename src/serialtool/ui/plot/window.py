@@ -473,6 +473,9 @@ class PlotWindow(QWidget):
     def capturing(self) -> bool:
         return self.isVisible() or self.background.isChecked()
 
+    def capture_boundary(self, reason):
+        self.canvas.axis.boundary(reason)
+
     def start_session(self) -> None:
         if self.keep_history.isChecked():
             self.canvas.axis.boundary("reconnect")
@@ -517,7 +520,7 @@ class PlotWindow(QWidget):
         self.canvas.clear()
         self.channel.clear()
         self._measurement()
-        self.canvas.axis = PlotAxis(self.mode.currentData(), self.wrap.currentData())
+        self.canvas.buffer.axis = PlotAxis(self.mode.currentData(), self.wrap.currentData())
         self._update_status()
         for button in self._legend_buttons.values():
             self._legend_layout.removeWidget(button)

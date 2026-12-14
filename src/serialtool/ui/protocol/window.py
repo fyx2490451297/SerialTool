@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 from serialtool.core.binary import ROLES, TYPES, BinaryParser, Field, Protocol
 from serialtool.core.models import SerialToolError
 from serialtool.ui.common.theme import apply_window_titlebar_theme
+from serialtool.ui.protocol.preview import readings, summary
 
 SAMPLE = "AA 55 07 01 D2 04 83 FF 6A 09 05 8D 0D 0A"
 
@@ -42,43 +43,16 @@ def text_label():
     return label
 
 
-def summary(parser):
-    s = parser.stats
-    return (
-        f"Valid {s.valid}    CRC errors {s.crc}    Length {s.length}    Tail {s.tail}    "
-        f"Truncated {s.truncated}    Invalid values {s.invalid}\n"
-        f"Gaps {s.gaps}    Missing {s.missing}    Wraps {s.wraps}    Duplicates {s.duplicates}    "
-        f"Backward {s.backward}    Skipped bytes {s.noise}    Pending {parser.pending}"
-    )
-
-
-def readings(parser):
-    if not parser.latest:
-        return ""
-    rows = [f"{'Field':<20}{'Type':<8}{'Role':<10}{'Raw':>16}    Scaled"]
-    for f in parser.protocol.fields:
-        rows.append(
-            f"{f.name:<20}{f.kind:<8}{f.role:<10}{parser.raw[f.name]:>16}    "
-            f"{parser.latest[f.name]:.10g} {f.unit}"
-        )
-    return "\n".join(rows)
-
-
 class ProtocolWindow(QWidget):
     applied = pyqtSignal()
-    recovered = pyqtSignal(object)
 
-    def __init__(self, parent):
+    def __init__(self, parent, runtime):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("SerialTool · Binary protocol")
         area = self.screen().availableGeometry()
         self.resize(min(880, area.width() - 16), min(620, area.height() - 48))
-        self.active = False
-        self.parser = BinaryParser(Protocol())
-        self.idle = QTimer(self)
-        self.idle.setSingleShot(True)
-        self.idle.setTimerType(Qt.TimerType.PreciseTimer)
-        self.idle.timeout.connect(self._expire)
+        self.runtime = runtime
+        runtime.refreshed.connect(self._update_live)
         self.refresh = QTimer(self)
         self.refresh.setInterval(200)
         self.refresh.timeout.connect(self._update_live)
@@ -324,83 +298,43 @@ class ProtocolWindow(QWidget):
 
     def load_project(self, settings):
         self.settings = settings
-        self.idle.stop()
-        self.active = settings.value("binary/enabled", False, type=bool)
-        try:
-            cfg = Protocol.from_json(
-                settings.value("binary/config", Protocol().to_json(), type=str)
-            )
-        except ValueError:
-            self.active = False
-            self.parser = BinaryParser(Protocol())
-            self.revert()
+        valid = self.runtime.load(settings)
+        self.revert()
+        if not valid:
             self.notice.setText("Invalid saved protocol. Using text RX.")
-        else:
-            self.parser = BinaryParser(cfg)
-            self.revert()
         self.test_data.setPlainText(SAMPLE)
         self.tabs.setCurrentIndex(0)
         self._update_live()
 
     def revert(self):
-        self.enable.setChecked(self.active)
-        self.populate(self.parser.protocol)
+        self.enable.setChecked(self.runtime.active)
+        self.populate(self.runtime.parser.protocol)
         self.notice.setText(
             "Apply changes to restart binary RX."
-            if self.active
+            if self.runtime.active
             else "Text RX active. Check Binary RX and apply to switch."
         )
 
     def apply(self):
-        previous = self.active
+        previous = self.runtime.active
         try:
             cfg = self.draft()
-            self.settings.setValue("binary/config", cfg.to_json())
-            self.settings.setValue("binary/enabled", self.enable.isChecked())
-            self.settings.check_saved()
+            self.runtime.apply(self.settings, cfg, self.enable.isChecked())
         except (ValueError, SerialToolError) as exc:
             self.notice.setText(f"Not applied: {exc}")
             return
-        self.idle.stop()
-        self.active = self.enable.isChecked()
-        self.parser = BinaryParser(cfg)
-        if self.active or previous:
+        if self.runtime.active or previous:
             self.applied.emit()
         self._update_live()
         self.notice.setText(
-            "Binary RX active · see Live RX and Plot" if self.active else "Text RX active"
+            "Binary RX active · see Live RX and Plot" if self.runtime.active else "Text RX active"
         )
 
-    def start_session(self):
-        self.idle.stop()
-        self.parser = BinaryParser(self.parser.protocol)
-        self._update_live()
-
-    def feed(self, data):
-        points = self.parser.feed(data)
-        timeout = self.parser.protocol.idle_ms
-        if self.parser.pending and timeout:
-            self.idle.start(timeout)
-        else:
-            self.idle.stop()
-        return points
-
-    def _expire(self):
-        self.idle.stop()
-        points = self.parser.finish()
-        if points:
-            self.recovered.emit(points)
-        self._update_live()
-
-    def finish(self):
-        if self.active:
-            self._expire()
-
     def _update_live(self):
-        line = summary(self.parser)
+        line = summary(self.runtime.parser)
         if self.counters.text() != line:
             self.counters.setText(line)
-        text = readings(self.parser) if self.active else "Binary RX is off."
+        text = readings(self.runtime.parser) if self.runtime.active else "Binary RX is off."
         if self.values.toPlainText() != text:
             scroll = self.values.verticalScrollBar()
             pos = scroll.value()

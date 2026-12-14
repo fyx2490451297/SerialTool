@@ -6,9 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from serialtool.controllers.connection import ConnectionController
+from serialtool.controllers.reception import ReceptionController
 from serialtool.controllers.transmission import TransmissionController
+from serialtool.core.binary import Protocol
 from serialtool.core.commands import Command
 from serialtool.core.models import ConnectionState
+from serialtool.core.plot.buffer import PlotBuffer
 
 CMD = Command("Read", "Test", "GET", "text", "lf", False)
 
@@ -50,3 +53,35 @@ async def test_scan_recovers_from_failure():
     with pytest.raises(OSError, match="busy"):
         await ports.scan()
     assert await ports.scan() == []
+
+
+STAMP = "2026-12-14T01:00:00.000+08:00"
+
+
+def test_live_buffer_advances_while_display_is_frozen_without_a_window():
+    rx = ReceptionController(lambda: True)
+    buffer = PlotBuffer()
+    rx.points.connect(buffer.append_points)
+    rx.feed("RX", b">rpm:1\n", STAMP)
+    buffer.set_paused(True)
+    rx.feed("TX", b">rpm:10\n", STAMP)
+    rx.feed("RX", b">rpm:2\n", STAMP)
+    assert buffer.series["rpm"].last_value == 1
+    buffer.set_paused(False)
+    assert [s.raw for s in buffer.series["rpm"].samples] == [1, 2]
+
+
+def test_binary_stats_continue_when_plot_is_disabled():
+    capturing = False
+    rx = ReceptionController(lambda: capturing)
+    rx.protocol.configure(Protocol(), True)
+    frame = bytes.fromhex("AA 55 07 01 D2 04 83 FF 6A 09 05 8D 0D 0A")
+    output = []
+    rx.boundary.connect(output.append)
+    rx.points.connect(lambda points, stamp: output.append(points))
+    rx.feed("RX", frame, STAMP)
+    assert not output and rx.protocol.parser.stats.valid == 1
+    capturing = True
+    rx.feed("RX", frame, STAMP)
+    assert output[0] == "capture resumed"
+    assert output[1][0].value == 1234

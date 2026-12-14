@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import math
-from bisect import bisect_left
-from collections import deque
-from dataclasses import dataclass, field
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -21,9 +18,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from serialtool.core.plot.analysis import Sample, Scale, viewport
-from serialtool.core.plot.axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
-from serialtool.core.plot.parser import PlotPoint
+from serialtool.core.plot.analysis import viewport
+from serialtool.core.plot.buffer import PlotBuffer, PlotSeries
 from serialtool.ui.common.theme import (
     Theme,
 )
@@ -51,39 +47,6 @@ DARK_SERIES_COLORS = (
 )
 
 
-@dataclass
-class PlotSeries:
-    name: str
-    color_index: int
-    live: deque[Sample] = field(default_factory=deque)
-    visible: bool = True
-    frozen: tuple[Sample, ...] | None = None
-    scale: Scale = field(default_factory=Scale)
-
-    @property
-    def samples(self):
-        return self.live if self.frozen is None else self.frozen
-
-    @property
-    def last_value(self):
-        return self.samples[-1].raw
-
-    @property
-    def points(self):
-        return [(sample.x, sample.raw) for sample in self.samples]
-
-    @property
-    def segments(self):
-        return [sample.segment for sample in self.samples]
-
-    def nearest(self, x: float) -> Sample:
-        samples = self.samples
-        i = bisect_left(samples, x, key=lambda s: s.x)
-        if i == len(samples) or (i and x - samples[i - 1].x <= samples[i].x - x):
-            i -= 1
-        return samples[i]
-
-
 def format_tick(value: float) -> str:
     if value == 0:
         return "0"
@@ -103,9 +66,7 @@ class PlotCanvas(QWidget):
     def __init__(self, theme: Theme, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._theme = theme
-        self._series: dict[str, PlotSeries] = {}
-        self.axis = PlotAxis()
-        self._window_size = 500
+        self.buffer = PlotBuffer()
         self._auto_y = True
         self._paused = False
         self._locked_y = {}
@@ -129,7 +90,11 @@ class PlotCanvas(QWidget):
 
     @property
     def series(self) -> dict[str, PlotSeries]:
-        return self._series
+        return self.buffer.series
+
+    @property
+    def axis(self):
+        return self.buffer.axis
 
     def series_color(self, color_index: int) -> str:
         palette = DARK_SERIES_COLORS if self._theme.name == "dark" else LIGHT_SERIES_COLORS
@@ -140,9 +105,7 @@ class PlotCanvas(QWidget):
         self.update()
 
     def set_window_size(self, size: int) -> None:
-        self._window_size = max(10, size)
-        for item in self._series.values():
-            item.live = deque(item.live, maxlen=self._window_size)
+        self.buffer.resize(size)
         self.update()
 
     def set_auto_y(self, enabled: bool) -> None:
@@ -155,8 +118,7 @@ class PlotCanvas(QWidget):
             return
         self._paused = paused
         self.unsetCursor()
-        for series in self._series.values():
-            series.frozen = tuple(series.live) if paused else None
+        self.buffer.set_paused(paused)
         self.view = None
         self._drag = self._drag_cursor = None
         self.cursors.clear()
@@ -172,44 +134,20 @@ class PlotCanvas(QWidget):
         return series.scale.color or self.series_color(series.color_index)
 
     def set_channel_visible(self, name: str, visible: bool) -> None:
-        if name in self._series:
-            self._series[name].visible = visible
+        if name in self.buffer.series:
+            self.buffer.series[name].visible = visible
             if self.view is not None:
                 self.view = viewport(self.bounds(), *self.view)
             self.update()
 
-    def append_points(self, points: list[PlotPoint], host_ms: float) -> list[str]:
-        if not points:
-            return []
-        added_channels: list[str] = []
-        for point in points:
-            series = self._series.get(point.channel)
-            if series is None and (
-                len(self._series) >= MAX_CHANNELS or len(point.channel) > MAX_CHANNEL_LENGTH
-            ):
-                self.axis.skipped += 1
-                continue
-            x_val = self.axis.coordinate(point, host_ms)
-            if x_val is None:
-                continue
-            if series is None:
-                series = PlotSeries(
-                    name=point.channel,
-                    color_index=len(self._series),
-                    live=deque(maxlen=self._window_size),
-                    frozen=() if self._paused else None,
-                )
-                self._series[point.channel] = series
-                added_channels.append(point.channel)
-            series.live.append(
-                Sample(point.frame, self.axis.segment, x_val, point.value, host_ms, point.x)
-            )
+    def append_points(self, points, host_ms):
+        added = self.buffer.append_points(points, host_ms)
         if not self._paused:
             self._dirty = True
-        return added_channels
+        return added
 
     def clear(self) -> None:
-        self._series.clear()
+        self.buffer.series.clear()
         self._locked_y.clear()
         self.view = None
         self.cursors.clear()
@@ -247,7 +185,7 @@ class PlotCanvas(QWidget):
             self.live_requested.emit()
 
     def _snap(self, px):
-        series = self._series.get(self.channel)
+        series = self.buffer.series.get(self.channel)
         if series is None or not series.samples:
             return
         self.cursors[self._drag_cursor] = series.nearest(self.x_at(px)).x
@@ -259,7 +197,7 @@ class PlotCanvas(QWidget):
             return
         px = event.position().x()
         if self.measuring and event.button() == Qt.MouseButton.LeftButton:
-            series = self._series.get(self.channel)
+            series = self.buffer.series.get(self.channel)
             if not series or not series.samples:
                 return
             if len(self.cursors) < 2:
@@ -295,7 +233,7 @@ class PlotCanvas(QWidget):
         super().leaveEvent(event)
 
     def _visible_series(self) -> list[PlotSeries]:
-        return [s for s in self._series.values() if s.visible and s.samples]
+        return [s for s in self.buffer.series.values() if s.visible and s.samples]
 
     def _compute_x_range(self, visible: list[PlotSeries]) -> tuple[float, float]:
         x_min = min(s.samples[0].x for s in visible)

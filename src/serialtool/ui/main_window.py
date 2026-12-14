@@ -2,7 +2,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Coroutine
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +28,7 @@ from PyQt6.QtWidgets import (
 )
 
 from serialtool.controllers.connection import ConnectionController
+from serialtool.controllers.reception import ReceptionController
 from serialtool.controllers.transmission import TransmissionController
 from serialtool.core.models import (
     ENCODINGS,
@@ -36,7 +36,6 @@ from serialtool.core.models import (
     SerialToolError,
 )
 from serialtool.core.plot.analysis import Snapshot, write_csv
-from serialtool.core.plot.parser import PlotStreamParser
 from serialtool.services.serial_service import SerialService
 from serialtool.ui.commands.binding import SendBinding
 from serialtool.ui.commands.panel import CommandPanel
@@ -75,9 +74,6 @@ class MainWindow(QMainWindow):
         self._recording_pending = False
         self._capture_pending = False
         self._tasks: set[asyncio.Task[None]] = set()
-        self._rx_bytes = 0
-        self._tx_bytes = 0
-        self._last_rx = 0
         self._settings = settings if settings is not None else QSettings("SerialTool", "SerialTool")
         data_directory = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation
@@ -85,15 +81,14 @@ class MainWindow(QMainWindow):
         self.default_log_directory = Path(data_directory) / "logs"
         self.log_directory = self.default_log_directory
         self._log_path: Path | None = None
-        self._plot_parser = PlotStreamParser()
-        self._plot_gap = False
-        self._last_host_ms = 0.0
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
         self.plot_window.export_requested.connect(lambda *args: self._spawn(self._write_csv(*args)))
-        self.protocol = ProtocolWindow(self)
+        self.rx = ReceptionController(lambda: self.plot_window.capturing)
+        self.rx.points.connect(self.plot_window.append_points)
+        self.rx.boundary.connect(self.plot_window.capture_boundary)
+        self.protocol = ProtocolWindow(self, self.rx.protocol)
         self.protocol.applied.connect(self._apply_protocol)
-        self.protocol.recovered.connect(self._append_recovered)
         self.profiles = Profiles(self._settings)
         self.profiles.requested.connect(self._switch_project)
         self._build_ui()
@@ -102,7 +97,8 @@ class MainWindow(QMainWindow):
         self._restore_settings()
         self._apply_theme(self._theme.name)
         self.service.state_changed.connect(self._on_state_changed)
-        self.service.data_received.connect(self._on_data)
+        self.service.data_received.connect(self.rx.feed)
+        self.rx.display.connect(self.monitor.terminal.feed)
         self.service.rx_backlog.connect(
             lambda size: self._append_system(f"RX backlog: {size:,} bytes waiting in driver")
         )
@@ -402,30 +398,23 @@ class MainWindow(QMainWindow):
         if connected:
             self._narrow_sidebar = False
             self._fit_layout()
-            self.protocol.start_session()
+            self.rx.start_session(self.monitor.encoding_combo.currentText())
             self.plot_window.start_session()
-            self._plot_gap = False
-            self._rx_bytes = self._tx_bytes = self._last_rx = 0
             self._update_counters()
             self.monitor.terminal.reset_decoders()
-            self._plot_parser.reset(self.monitor.encoding_combo.currentText())
             self._append_system(
                 f"Connected to {self.connection._selected_port()} @ "
                 f"{self.connection.baud_combo.currentText()} baud"
             )
         elif disconnected:
             self.monitor.terminal.finish()
-            self.protocol.finish()
-            tail_points = self._plot_parser.flush()
-            if tail_points and self.plot_window.capturing:
-                self.plot_window.append_points(tail_points, self._last_host_ms)
+            self.rx.finish(self.monitor.encoding_combo.currentText())
             self.monitor.terminal.flush()
-            self._plot_parser.reset(self.monitor.encoding_combo.currentText())
             self.monitor.terminal.reset_decoders()
         self.statusBar().showMessage(labels[state])
 
     def _open_protocol(self):
-        self.monitor.protocol_button.setChecked(self.protocol.active)
+        self.monitor.protocol_button.setChecked(self.rx.protocol.active)
         self.protocol.show()
         self.protocol.raise_()
         self.protocol.activateWindow()
@@ -435,38 +424,13 @@ class MainWindow(QMainWindow):
         self._load_plot_source()
 
     def _load_plot_source(self):
-        cfg = self.protocol.parser.protocol if self.protocol.active else None
-        self.monitor.protocol_button.setChecked(self.protocol.active)
+        cfg = self.rx.protocol.parser.protocol if self.rx.protocol.active else None
+        self.monitor.protocol_button.setChecked(self.rx.protocol.active)
         self.monitor.protocol_button.setToolTip(
             "Binary RX active" if cfg else "Configure binary RX"
         )
-        self._plot_parser.reset(self.monitor.encoding_combo.currentText())
-        self._plot_gap = False
+        self.rx.reset_source(self.monitor.encoding_combo.currentText())
         self.plot_window.load_project(self.profiles, cfg)
-
-    def _append_recovered(self, points):
-        if self.plot_window.capturing and not self._plot_gap:
-            self.plot_window.append_points(points, self._last_host_ms)
-
-    def _on_data(self, direction: str, data: bytes, recorded_at: str) -> None:
-        if direction == "RX":
-            self._rx_bytes += len(data)
-            # Inspect all binary RX, even when background plot rendering is disabled.
-            binary = self.protocol.feed(data) if self.protocol.active else None
-            if self.plot_window.capturing:
-                if self._plot_gap:
-                    self.plot_window.canvas.axis.boundary("capture resumed")
-                    self._plot_gap = False
-                self._last_host_ms = datetime.fromisoformat(recorded_at).timestamp() * 1000
-                points = binary if binary is not None else self._plot_parser.feed(data)
-                if points:
-                    self.plot_window.append_points(points, self._last_host_ms)
-            elif not self._plot_gap:
-                self._plot_parser.reset(keep_frame=True)
-                self._plot_gap = True
-        else:
-            self._tx_bytes += len(data)
-        self.monitor.terminal.feed(direction, data, recorded_at)
 
     def _append_system(self, message: str) -> None:
         self.monitor.terminal.append_record(f"SYS  {message}", self._theme.sys_color)
@@ -486,8 +450,8 @@ class MainWindow(QMainWindow):
             dialog.open()
 
     def _update_counters(self) -> None:
-        self.monitor.rx_label.setText(f"RX  {self._rx_bytes:,} B")
-        self.monitor.tx_label.setText(f"TX  {self._tx_bytes:,} B")
+        self.monitor.rx_label.setText(f"RX  {self.rx.rx_bytes:,} B")
+        self.monitor.tx_label.setText(f"TX  {self.rx.tx_bytes:,} B")
 
     def _update_rate(self) -> None:
         if self._connected_at is not None:
@@ -495,12 +459,12 @@ class MainWindow(QMainWindow):
             hours, seconds = divmod(elapsed, 3600)
             minutes, seconds = divmod(seconds, 60)
             self.duration.setText(f"{hours:02}:{minutes:02}:{seconds:02}")
-        self.monitor.rate_label.setText(f"{self._rx_bytes - self._last_rx:,} B/s")
-        self._last_rx = self._rx_bytes
+        self.monitor.rate_label.setText(f"{self.rx.rx_bytes - self.rx.last_rx:,} B/s")
+        self.rx.last_rx = self.rx.rx_bytes
 
     def _encoding_changed(self, encoding: str) -> None:
         self.service.encoding = encoding
-        self._plot_parser.reset(encoding, keep_frame=True)
+        self.rx.change_encoding(encoding)
         self.monitor.terminal.reset_decoders()
 
     async def _write_csv(self, path: Path, basis: str, unit: str, snapshot: Snapshot) -> None:
@@ -664,7 +628,7 @@ class MainWindow(QMainWindow):
         self.monitor.pause.setChecked(False)
         self.monitor._clear_terminal()
         self.monitor.inspector.clear_filters()
-        self._rx_bytes = self._tx_bytes = self._last_rx = 0
+        self.rx.reset_counts()
         self._update_counters()
         self._update_rate()
         self._log_path = None
@@ -673,7 +637,6 @@ class MainWindow(QMainWindow):
         self.connection.capture_label.hide()
         self.connection.capture_label.setText("")
         self.connection.capture_label.setToolTip("")
-        self._plot_parser.reset()
         self._restore_project()
         self.ports.ports = None
         self._spawn(self._refresh_ports())

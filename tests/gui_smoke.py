@@ -41,7 +41,7 @@ async def wait_for_received(window: MainWindow, byte_count: int) -> None:
     ready = asyncio.Event()
 
     def check(*args):
-        if window._rx_bytes == byte_count:
+        if window.rx.rx_bytes == byte_count:
             ready.set()
 
     window.service.data_received.connect(check)
@@ -57,7 +57,7 @@ async def wait_for_received(window: MainWindow, byte_count: int) -> None:
 def exercise_stream_display(window: MainWindow) -> None:
     window.monitor._clear_terminal()
     stamp = "2026-11-25T08:48:22.135+08:00"
-    window._on_data("RX", b"[", stamp)
+    window.rx.feed("RX", b"[", stamp)
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText() == "[08:48:22.135] RX  ["
     chunks = (
@@ -68,13 +68,13 @@ def exercise_stream_display(window: MainWindow) -> None:
         b"\n",
     )
     for chunk in chunks:
-        window._on_data("RX", chunk, "2026-11-25T08:48:22.140+08:00")
+        window.rx.feed("RX", chunk, "2026-11-25T08:48:22.140+08:00")
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText() == (
         "[08:48:22.135] RX  [89011] [INFO] ADC samples: "
         "ADC0=6675 ADC1=6674 pairs=22249728 DMA exceptions=0\n"
     )
-    window._on_data("RX", b"one\r\ntwo\n\nthree", stamp)
+    window.rx.feed("RX", b"one\r\ntwo\n\nthree", stamp)
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText().endswith(
         "[08:48:22.135] RX  one\n"
@@ -86,18 +86,18 @@ def exercise_stream_display(window: MainWindow) -> None:
     window.monitor._clear_terminal()
     window.monitor.timestamps.setChecked(False)
     for chunk in (b"a", b"b\r", b"\nc\n"):
-        window._on_data("RX", chunk, stamp)
+        window.rx.feed("RX", chunk, stamp)
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText() == "RX  ab\nRX  c\n"
 
     window.monitor._clear_terminal()
     for byte in "串口\r\n".encode():
-        window._on_data("RX", bytes([byte]), stamp)
+        window.rx.feed("RX", bytes([byte]), stamp)
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText() == "RX  串口\n"
 
     window.monitor._clear_terminal()
-    window._on_data("RX", b"partial\xe4", stamp)
+    window.rx.feed("RX", b"partial\xe4", stamp)
     window._on_state_changed(ConnectionState.DISCONNECTED)
     window.monitor.terminal.flush()
     assert window.monitor.terminal.toPlainText() == "RX  partial\ufffd"
@@ -111,17 +111,17 @@ async def exercise_display_batch(window: MainWindow) -> None:
     ready = asyncio.Event()
     window.monitor.terminal.textChanged.connect(ready.set)
     try:
-        window._on_data("RX", b"one", stamp)
-        window._on_data("RX", b" two", stamp)
+        window.rx.feed("RX", b"one", stamp)
+        window.rx.feed("RX", b" two", stamp)
         await asyncio.wait_for(ready.wait(), 2)
         assert window.monitor.terminal.toPlainText() == "[12:00:00.000] RX  one two"
-        window._on_data("TX", b"reply", stamp)
-        window._on_data("RX", b"ok", stamp)
+        window.rx.feed("TX", b"reply", stamp)
+        window.rx.feed("RX", b"ok", stamp)
         window.monitor.terminal.flush()
         assert window.monitor.terminal.toPlainText().endswith(
             "\n[12:00:00.000] TX  reply\n[12:00:00.000] RX  ok"
         )
-        window._on_data("RX", b"discard on clear", stamp)
+        window.rx.feed("RX", b"discard on clear", stamp)
         window.monitor._clear_terminal()
         window.monitor.terminal.flush()
         assert window.monitor.terminal.toPlainText() == ""
@@ -132,10 +132,10 @@ async def exercise_display_batch(window: MainWindow) -> None:
 async def exercise_log_colors(window: MainWindow) -> None:
     window.monitor._clear_terminal()
     stamp = "2026-11-25T08:53:00.000+08:00"
-    window._on_data("RX", b"[90011] [WA", stamp)
-    window._on_data("RX", b"RN] temperature high\r\n", stamp)
-    window._on_data("RX", b"[ERROR] command failed\n", stamp)
-    window._on_data("RX", b"[INFO] warning word in the body\n", stamp)
+    window.rx.feed("RX", b"[90011] [WA", stamp)
+    window.rx.feed("RX", b"RN] temperature high\r\n", stamp)
+    window.rx.feed("RX", b"[ERROR] command failed\n", stamp)
+    window.rx.feed("RX", b"[INFO] warning word in the body\n", stamp)
     window.monitor.terminal.flush()
     await asyncio.sleep(0.01)
     block = window.monitor.terminal.document().firstBlock()
@@ -164,8 +164,8 @@ async def exercise_log_colors(window: MainWindow) -> None:
 def exercise_plot_window(window: MainWindow) -> None:
     window.monitor.plot_button.click()
     assert window.plot_window.isVisible()
-    window._on_data("RX", b">ch1:1.", "2026-12-01T12:00:00.000+08:00")
-    window._on_data("RX", b"25,ch2:-3.5\r\n>ch1:2.5,ch2:-1.0\n", "2026-12-01T12:00:00.100+08:00")
+    window.rx.feed("RX", b">ch1:1.", "2026-12-01T12:00:00.000+08:00")
+    window.rx.feed("RX", b"25,ch2:-3.5\r\n>ch1:2.5,ch2:-1.0\n", "2026-12-01T12:00:00.100+08:00")
     assert set(window.plot_window.canvas.series) == {"ch1", "ch2"}
     assert list(window.plot_window.canvas.series["ch1"].points) == [(0.0, 1.25), (1.0, 2.5)]
     assert list(window.plot_window.canvas.series["ch2"].points) == [(0.0, -3.5), (1.0, -1.0)]
@@ -177,43 +177,43 @@ def exercise_plot_window(window: MainWindow) -> None:
     assert not window.plot_window.canvas.series
     plot = window.plot_window
     stamp = "2026-12-01T12:00:00.000+08:00"
-    window._on_data("RX", b">rpm:1000,iq:1\r\n>iq:2\n>rpm:1100,iq:3\n", stamp)
+    window.rx.feed("RX", b">rpm:1000,iq:1\r\n>iq:2\n>rpm:1100,iq:3\n", stamp)
     assert list(plot.canvas.series["rpm"].points) == [(0, 1000), (2, 1100)]
     assert list(plot.canvas.series["iq"].points) == [(0, 1), (1, 2), (2, 3)]
     plot.mode.setCurrentIndex(plot.mode.findData("device"))
-    window._on_data("RX", b">a:9998:1\n>a:9999:2\n>a:0:3\n>a:1:4\n", stamp)
+    window.rx.feed("RX", b">a:9998:1\n>a:9999:2\n>a:0:3\n>a:1:4\n", stamp)
     series = plot.canvas.series["a"]
     assert list(series.points) == [(9998, 1), (9999, 2), (10000, 3), (10001, 4)]
     assert list(series.segments) == [0, 0, 1, 1]
     plot.keep_history.setChecked(True)
     window._on_state_changed(ConnectionState.CONNECTED)
-    window._on_data("RX", b">a:0:5\n", stamp)
+    window.rx.feed("RX", b">a:0:5\n", stamp)
     assert series.segments[-1] == 2 and series.points[-1] == (10002, 5)
     plot.grab()
     plot.keep_history.setChecked(False)
     window._on_state_changed(ConnectionState.CONNECTED)
     assert not plot.canvas.series
     plot.mode.setCurrentIndex(plot.mode.findData("host"))
-    window._on_data("RX", b">a:1\n", stamp)
-    window._on_data("RX", b">a:2\n", "2026-12-01T12:00:00.150+08:00")
+    window.rx.feed("RX", b">a:1\n", stamp)
+    window.rx.feed("RX", b">a:2\n", "2026-12-01T12:00:00.150+08:00")
     assert list(plot.canvas.series["a"].points) == [(0, 1), (150, 2)]
     plot.mode.setCurrentIndex(0)
     plot.close()
     assert not plot.isVisible()
-    window._on_data("RX", b">" + b"x" * 65 + b":42\n", stamp)
+    window.rx.feed("RX", b">" + b"x" * 65 + b":42\n", stamp)
     for i in range(80):
-        window._on_data("RX", f">n{i}:1\n".encode(), stamp)
-    window._on_data("RX", b">n0:55\n", stamp)
+        window.rx.feed("RX", f">n{i}:1\n".encode(), stamp)
+    window.rx.feed("RX", b">n0:55\n", stamp)
     assert len(plot.canvas.series) == len(plot._legend_buttons) == 32
     assert plot.canvas.axis.skipped == 49
     assert plot.canvas.series["n0"].last_value == 55
     plot.background.setChecked(False)
-    window._on_data("RX", b">n0:77\n", stamp)
+    window.rx.feed("RX", b">n0:77\n", stamp)
     assert plot.canvas.series["n0"].last_value == 55
     window.monitor.terminal.flush()
     assert ">n0:77" in window.monitor.terminal.toPlainText()
     plot.show()
-    window._on_data("RX", b">n0:88\n", stamp)
+    window.rx.feed("RX", b">n0:88\n", stamp)
     assert plot.canvas.series["n0"].last_value == 88
     assert plot.canvas.series["n0"].segments[-1] == 1
     plot.clear()
@@ -229,7 +229,7 @@ async def exercise_measurements(window: MainWindow, directory: Path) -> None:
     plot.show()
     plot.clear()
     stamp = "2026-12-14T12:00:00.000+08:00"
-    window._on_data("RX", b">rpm:1000,iq:1\n>iq:2\n>rpm:1100,iq:3\n", stamp)
+    window.rx.feed("RX", b">rpm:1000,iq:1\n>iq:2\n>rpm:1100,iq:3\n", stamp)
     plot.channel.setCurrentText("iq")
     plot.settings_button.click()
     dialog = plot.findChild(QDialog)
@@ -276,7 +276,7 @@ async def exercise_measurements(window: MainWindow, directory: Path) -> None:
     assert "Δframes 2" in plot.readout.text() and "ΔY 4 A" in plot.readout.text()
     assert "Mean 3" in plot.readout.text() and "N 3" in plot.readout.text()
     assert list(canvas.series["iq"].points) == [(0, 1), (1, 2), (2, 3)]
-    window._on_data("RX", b">iq:4\n", stamp)
+    window.rx.feed("RX", b">iq:4\n", stamp)
     assert plot.snapshot()["iq"][1][-1].raw == 3
     path = directory / "sparse.csv"
     with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
@@ -291,7 +291,7 @@ async def exercise_measurements(window: MainWindow, directory: Path) -> None:
     assert rows[2]["display:iq [A]"] == "5" and float(rows[2]["raw:iq"]) == 3
     plot.mode.setCurrentIndex(plot.mode.findData("device"))
     plot.unit.setCurrentText("ms")
-    window._on_data("RX", b">a:100:1\n>a:105:4\n>a:1:5\n", stamp)
+    window.rx.feed("RX", b">a:100:1\n>a:105:4\n>a:1:5\n", stamp)
     plot.measure_button.click()
     canvas.cursors = [100, 105]
     plot._measurement()
@@ -458,8 +458,8 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
 def exercise_inspector(window):
     window.monitor._clear_terminal()
     stamp = "2026-12-14T10:15:30.100+08:00"
-    window._on_data("RX", b"[INFO] Start\n[ERROR] Temp 42\n[WARN] Temp 43\n", stamp)
-    window._on_data("TX", b"GET TEMP\n", stamp)
+    window.rx.feed("RX", b"[INFO] Start\n[ERROR] Temp 42\n[WARN] Temp 43\n", stamp)
+    window.rx.feed("TX", b"GET TEMP\n", stamp)
     window._append_system("Test")
     original = window.monitor.terminal.toPlainText()
     window.monitor.find_button.click()
@@ -512,7 +512,7 @@ async def exercise_profiles(window, root):
     assert window.command_panel._store([cmd])
     plot = window.plot_window
     plot.window_combo.setCurrentIndex(3)
-    window._on_data("RX", b">Iq:4\n", "2026-12-14T01:00:00.000+08:00")
+    window.rx.feed("RX", b">Iq:4\n", "2026-12-14T01:00:00.000+08:00")
     plot.set_scale("Iq", Scale("A", 0.01, 0, True, "#008888"))
     window.connection.recording_checkbox.setChecked(True)
     window.connection.raw_checkbox.setChecked(True)
@@ -543,7 +543,7 @@ async def exercise_profiles(window, root):
     assert window.command_panel.commands == [cmd]
     assert window.connection._selected_port() == "COM3"
     assert plot.window_combo.currentData() == 1000
-    window._on_data("RX", b">Iq:5\n", "2026-12-14T01:00:00.000+08:00")
+    window.rx.feed("RX", b">Iq:5\n", "2026-12-14T01:00:00.000+08:00")
     assert plot.canvas.series["Iq"].scale == Scale("A", 0.01, 0, True, "#008888")
     assert not window.service.capturing and not window.service.recording
     assert not (root / "motor").exists()
@@ -556,14 +556,14 @@ async def exercise_profiles(window, root):
 async def exercise_protocol(window: MainWindow, root: Path):
     window.monitor.protocol_button.click()
     dialog = window.protocol
-    assert dialog.isVisible() and not dialog.active
+    assert dialog.isVisible() and not window.rx.protocol.active
     dialog.preview()
     assert "Valid 1" in dialog.result.toPlainText() and "-1.25 A" in dialog.result.toPlainText()
-    assert dialog.parser.stats.valid == 0 and not window.plot_window.canvas.series
+    assert window.rx.protocol.parser.stats.valid == 0 and not window.plot_window.canvas.series
     dialog.enable.setChecked(True)
     dialog.header.setText("!!")
     dialog.apply_button.click()
-    assert not dialog.active and "Not applied" in dialog.notice.text()
+    assert not window.rx.protocol.active and "Not applied" in dialog.notice.text()
     dialog._example()
     dialog.timeout.setText("80")
     path = root / "demo.json"
@@ -572,15 +572,15 @@ async def exercise_protocol(window: MainWindow, root: Path):
     dialog.revert()
     with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
         dialog._import()
-    assert not dialog.active and dialog.draft().idle_ms == 80
+    assert not window.rx.protocol.active and dialog.draft().idle_ms == 80
     dialog.enable.setChecked(True)
     dialog.apply_button.click()
-    assert dialog.active and window.monitor.protocol_button.isChecked()
+    assert window.rx.protocol.active and window.monitor.protocol_button.isChecked()
     window.profiles.combo.activated.emit(window.profiles.combo.findText("Power"))
-    assert not dialog.active
+    assert not window.rx.protocol.active
     window.profiles.combo.activated.emit(0)
     await asyncio.gather(*tuple(window._tasks))
-    assert dialog.active and dialog.parser.protocol.idle_ms == 80
+    assert window.rx.protocol.active and window.rx.protocol.parser.protocol.idle_ms == 80
     window.log_directory = root / "binary"
     window.connection.raw_checkbox.setChecked(True)
     await window._toggle_connection()
@@ -594,14 +594,14 @@ async def exercise_protocol(window: MainWindow, root: Path):
     window.monitor.pause.setChecked(True)
     serial.feed(raw[:-4])
     await wait_for_received(window, len(raw) - 4)
-    assert dialog.parser.stats.crc == 1 and dialog.parser.stats.valid == 0
+    assert window.rx.protocol.parser.stats.crc == 1 and window.rx.protocol.parser.stats.valid == 0
     assert not plot.canvas.series
     serial.feed(raw[-4:])
     await wait_for_received(window, len(raw))
     assert set(plot.canvas.series) == {"rpm", "Vbus", "Iq"}
     scale, iq = plot.snapshot()["Iq"]
     assert iq[0].raw == -125 and scale.apply(iq[0].raw) == -1.25 and scale.unit == "A"
-    assert dialog.parser.latest["rpm"] == 1234
+    assert window.rx.protocol.parser.latest["rpm"] == 1234
     assert not serial.transmitted
     dialog.tabs.setCurrentIndex(2)
     dialog._update_live()
@@ -609,11 +609,11 @@ async def exercise_protocol(window: MainWindow, root: Path):
     dialog.grab()
     # Plausible but incomplete length. Recover only at the idle boundary.
     ready = asyncio.Event()
-    dialog.recovered.connect(lambda points: ready.set())
+    window.rx.protocol.recovered.connect(lambda points: ready.set())
     partial = b"\xaa\x55\x40" + good
     serial.feed(partial)
     await asyncio.wait_for(ready.wait(), 3)
-    assert dialog.parser.stats.truncated == 1 and len(plot.snapshot()["Iq"][1]) == 2
+    assert window.rx.protocol.parser.stats.truncated == 1 and len(plot.snapshot()["Iq"][1]) == 2
     await window._toggle_connection()
     window.connection.raw_checkbox.setChecked(False)
     db = sqlite3.connect(window.service.capture_path)
@@ -636,15 +636,15 @@ async def exercise_protocol(window: MainWindow, root: Path):
     )
     dialog.apply_button.click()
     stamp = "2026-12-14T01:00:00.000+08:00"
-    window._on_data("RX", good, stamp)
+    window.rx.feed("RX", good, stamp)
     assert plot.unit.currentText() == "ms" and plot.canvas.axis.active == "device"
     assert set(plot.canvas.series) == {"Iq"} and plot.snapshot()["Iq"][1][0].x == 617
     dialog._example()
     dialog.apply_button.click()
     dialog.enable.setChecked(False)
     dialog.apply_button.click()
-    assert not dialog.active
-    window._on_data("RX", b">text:1\n", stamp)
+    assert not window.rx.protocol.active
+    window.rx.feed("RX", b">text:1\n", stamp)
     assert set(plot.canvas.series) == {"text"}
     window.monitor.pause.setChecked(False)
     plot.clear()
@@ -737,7 +737,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     await wait_for_received(window, payload_size)
     assert "串口收发测试" in window.monitor.terminal.toPlainText()
     assert "串口接收测试" in window.monitor.terminal.toPlainText()
-    assert window._tx_bytes == payload_size
+    assert window.rx.tx_bytes == payload_size
     assert not window.service.recording
     assert not window.connection.recording_checkbox.isChecked()
     assert window._log_path is None
