@@ -17,15 +17,10 @@ from PyQt6.QtWidgets import (
 
 from serialtool.core.commands import MAX_LIBRARY_BYTES, Command, dump_commands, load_commands
 from serialtool.core.models import SerialToolError
+from serialtool.services.command_repository import CommandRepository
 from serialtool.ui.commands.card import CommandCard
 from serialtool.ui.commands.editor import CommandDialog
 from serialtool.ui.common.widgets import ElidedLabel, make_label
-
-EXAMPLES = [
-    Command("Device version", "Examples", "GET VERSION", "text", "crlf", False),
-    Command("Device status", "Examples", "GET STATUS", "text", "crlf", False),
-    Command("Read parameter", "Examples", "GET ${key}", "text", "lf", False),
-]
 
 
 class CommandPanel(QFrame):
@@ -37,7 +32,7 @@ class CommandPanel(QFrame):
 
     def __init__(self, settings, parent):
         super().__init__(parent)
-        self.settings = settings
+        self.repository = CommandRepository(settings)
         self.setObjectName("commandPanel")
         self.setMinimumWidth(self.WIDTH)
         layout = QVBoxLayout(self)
@@ -77,10 +72,8 @@ class CommandPanel(QFrame):
         self.reload()
 
     def reload(self):
-        defaults = [] if self.settings.current else EXAMPLES
         try:
-            raw = self.settings.value("commands", dump_commands(defaults), type=str)
-            self.commands = load_commands(raw)
+            self.commands = self.repository.load()
             self._refresh()
         except SerialToolError:
             self.commands = []
@@ -160,10 +153,7 @@ class CommandPanel(QFrame):
 
     def _store(self, commands):
         try:
-            raw = dump_commands(commands)
-            checked = load_commands(raw)
-            self.settings.setValue("commands", raw)
-            self.settings.check_saved()
+            checked = self.repository.save(commands)
         except SerialToolError as exc:
             QMessageBox.warning(self, "Commands", str(exc))
             return False

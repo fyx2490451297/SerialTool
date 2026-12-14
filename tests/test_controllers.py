@@ -4,14 +4,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PyQt6.QtCore import QSettings
 
 from serialtool.controllers.connection import ConnectionController
+from serialtool.controllers.project import ProjectController
 from serialtool.controllers.reception import ReceptionController
+from serialtool.controllers.recording import RecordingController
 from serialtool.controllers.transmission import TransmissionController
 from serialtool.core.binary import Protocol
 from serialtool.core.commands import Command
-from serialtool.core.models import ConnectionState
+from serialtool.core.models import ConnectionState, SerialToolError
 from serialtool.core.plot.buffer import PlotBuffer
+from serialtool.services.command_repository import CommandRepository
+from serialtool.services.settings_service import ProjectSettings
 
 CMD = Command("Read", "Test", "GET", "text", "lf", False)
 
@@ -85,3 +90,42 @@ def test_binary_stats_continue_when_plot_is_disabled():
     rx.feed("RX", frame, STAMP)
     assert output[0] == "capture resumed"
     assert output[1][0].value == 1234
+
+
+def test_project_switch_preserves_legacy_commands_on_failed_save(tmp_path):
+    store = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings = ProjectSettings(store)
+    commands = CommandRepository(settings)
+    commands.save([CMD])
+    key = settings.create("Bench")
+    projects = ProjectController(settings, SimpleNamespace(state=ConnectionState.DISCONNECTED))
+
+    def fail():
+        raise SerialToolError("full")
+
+    with pytest.raises(SerialToolError, match="full"):
+        projects.switch(key, fail)
+    assert settings.current == "" and commands.load() == [CMD]
+    assert projects.switch(key, settings.check_saved)
+    assert commands.load() == []
+    commands.save([])
+    assert store.contains("commands") and store.contains(f"projects/{key}/commands")
+    assert projects.switch("", settings.check_saved)
+    assert commands.load() == [CMD]
+
+
+@pytest.mark.asyncio
+async def test_recording_failure_restores_actual_state_and_allows_retry(tmp_path):
+    queue, states = [], []
+    service = SimpleNamespace(
+        state=ConnectionState.CONNECTED,
+        recording=False,
+        set_recording=AsyncMock(side_effect=OSError("full")),
+    )
+    recording = RecordingController(service, queue.append, tmp_path)
+    recording.settled.connect(lambda raw, on: states.append((raw, on)))
+    recording.request(False, True)
+    assert not recording.ready
+    with pytest.raises(OSError, match="full"):
+        await queue.pop()
+    assert recording.ready and states == [(False, False)]

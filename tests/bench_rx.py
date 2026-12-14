@@ -105,7 +105,7 @@ async def measure(root, data, mode, log, plot, baud=0, *, raw=False):
             finally:
                 db.close()
         if log:
-            lines = window._log_path.read_text(encoding="utf-8").splitlines()
+            lines = window.logs._log_path.read_text(encoding="utf-8").splitlines()
             assert [s.split("] RX  ", 1)[1] for s in lines if "] RX  " in s] == (
                 data.decode().splitlines()
             )

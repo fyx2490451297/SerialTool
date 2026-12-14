@@ -506,7 +506,7 @@ async def exercise_profiles(window, root):
     assert profiles.current == ""
     window.connection.baud_combo.setCurrentText("921600")
     window.monitor.encoding_combo.setCurrentText("gb18030")
-    window.log_directory = root / "motor"
+    window.recording.directory = root / "motor"
     window.connection.port_combo.setCurrentIndex(window.connection.port_combo.findData("COM3"))
     cmd = Command("Status", "Motor", "STATUS", "text", "crlf", True)
     assert window.command_panel._store([cmd])
@@ -534,12 +534,12 @@ async def exercise_profiles(window, root):
     assert window.connection.baud_combo.currentText() == "115200"
     assert window.monitor.encoding_combo.currentText() == "utf-8"
     window.connection.baud_combo.setCurrentText("460800")
-    window.log_directory = root / "power"
+    window.recording.directory = root / "power"
     profiles.requested.emit("")
     await asyncio.gather(*tuple(window._tasks))
     assert window.connection.baud_combo.currentText() == "921600"
     assert window.monitor.encoding_combo.currentText() == "gb18030"
-    assert window.log_directory == root / "motor"
+    assert window.recording.directory == root / "motor"
     assert window.command_panel.commands == [cmd]
     assert window.connection._selected_port() == "COM3"
     assert plot.window_combo.currentData() == 1000
@@ -581,7 +581,7 @@ async def exercise_protocol(window: MainWindow, root: Path):
     window.profiles.combo.activated.emit(0)
     await asyncio.gather(*tuple(window._tasks))
     assert window.rx.protocol.active and window.rx.protocol.parser.protocol.idle_ms == 80
-    window.log_directory = root / "binary"
+    window.recording.directory = root / "binary"
     window.connection.raw_checkbox.setChecked(True)
     await window._toggle_connection()
     serial = window.service._serial
@@ -718,7 +718,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     await exercise_log_colors(window)
     exercise_plot_window(window)
     await exercise_measurements(window, directory.parent)
-    window.log_directory = directory
+    window.recording.directory = directory
     assert window.connection.port_combo.count() == 1
     window.connection.port_combo.setCurrentIndex(window.connection.port_combo.findData("COM3"))
     await window._refresh_ports()
@@ -740,7 +740,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert window.rx.tx_bytes == payload_size
     assert not window.service.recording
     assert not window.connection.recording_checkbox.isChecked()
-    assert window._log_path is None
+    assert window.logs._log_path is None
     assert not await asyncio.to_thread(directory.exists)
     assert not window.profiles.isEnabled()
     window.connection.raw_checkbox.setChecked(True)
@@ -750,7 +750,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.connection.recording_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.recording
-    first_log = window._log_path
+    first_log = window.logs._log_path
     assert first_log is not None
     plot = window.plot_window
     payload = b"\n>current:1\n"
@@ -786,7 +786,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.connection.recording_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.recording
-    assert window._log_path != first_log
+    assert window.logs._log_path != first_log
     window.monitor.pause.setChecked(True)
     before = window.monitor.terminal.toPlainText()
     window.monitor.send_editor.setPlainText("12 34")
@@ -811,10 +811,10 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.monitor.send_button.click()
     window.close()
     await window.finished.wait()
-    assert window._log_path is not None
+    assert window.logs._log_path is not None
     for path, expected in (
         (first_log, "\\x00\ufffd\ufffd"),
-        (window._log_path, "\\x124\ufffd\ufffd"),
+        (window.logs._log_path, "\\x124\ufffd\ufffd"),
     ):
         assert path.suffix == ".txt"
         content = await asyncio.to_thread(path.read_text, encoding="utf-8")
