@@ -6,7 +6,7 @@ import json
 import math
 from bisect import bisect_left
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -40,6 +40,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from serialtool.core.binary import Protocol
 from serialtool.core.plot_analysis import Sample, Scale, Snapshot, measure, viewport
 from serialtool.core.plot_axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
 from serialtool.core.plotter import PlotPoint
@@ -613,6 +614,9 @@ class PlotWindow(QWidget):
         self._allow_close = False
         self._legend_buttons: dict[str, QPushButton] = {}
         self._scales: dict[str, Scale] = {}
+        self._plot_key = "plot/"
+        self._binary_fields = {}
+        self._time_field = None
 
         self.setWindowTitle("SerialTool · Plot")
         self.resize(QSize(980, 640).boundedTo(self.screen().availableSize() - QSize(12, 44)))
@@ -853,6 +857,11 @@ class PlotWindow(QWidget):
         unit.setMaxLength(16)
         gain = QLineEdit(str(scale.gain))
         offset = QLineEdit(str(scale.offset))
+        source = self._binary_fields.get(series.name)
+        if source:
+            for widget in (unit, gain):
+                widget.setReadOnly(True)
+                widget.setToolTip("Configured in Protocol → Frame & fields")
         color = QPushButton(scale.color or "Theme default")
 
         def pick():
@@ -879,8 +888,8 @@ class PlotWindow(QWidget):
 
         def reset():
             side.setCurrentIndex(0)
-            unit.clear()
-            gain.setText("1")
+            unit.setText(source.unit if source else "")
+            gain.setText(str(source.gain) if source else "1")
             offset.setText("0")
             color.setText("Theme default")
 
@@ -914,26 +923,39 @@ class PlotWindow(QWidget):
 
     def save_project(self, settings):
         for name in ("mode", "unit", "wrap", "window_combo"):
-            settings.setValue("plot/" + name, getattr(self, name).currentIndex())
+            settings.setValue(self._plot_key + name, getattr(self, name).currentIndex())
         for name in ("auto_y_button", "background", "keep_history"):
-            settings.setValue("plot/" + name, getattr(self, name).isChecked())
+            settings.setValue(self._plot_key + name, getattr(self, name).isChecked())
         settings.setValue(
-            "plot/scales", json.dumps({k: asdict(v) for k, v in self._scales.items()})
+            self._plot_key + "scales", json.dumps({k: asdict(v) for k, v in self._scales.items()})
         )
 
-    def load_project(self, settings):
+    def load_project(self, settings, protocol: Protocol | None = None):
+        self._plot_key = "binary/plot/" if protocol else "plot/"
+        fields = protocol.fields if protocol else ()
+        self._binary_fields = {f.name: f for f in fields if f.role == "plot"}
+        self._time_field = next((f for f in fields if f.role == "time"), None)
         self.clear()
         self._scales.clear()
         for name, default in (("mode", 0), ("unit", 0), ("wrap", 0), ("window_combo", 2)):
             widget = getattr(self, name)
-            index = settings.value("plot/" + name, default, type=int)
+            index = settings.value(self._plot_key + name, default, type=int)
             widget.setCurrentIndex(index if 0 <= index < widget.count() else default)
+        device_available = protocol is None or self._time_field is not None
+        self.mode.model().item(self.mode.findData("device")).setEnabled(device_available)
+        if not device_available and self.mode.currentData() == "device":
+            self.mode.setCurrentIndex(0)
+        if self._time_field:
+            self.unit.setCurrentText(self._time_field.unit or "ticks")
+            if self._time_field.gain != 1:
+                self.wrap.setCurrentIndex(0)
+        self._update_status()
         for name in ("auto_y_button", "background", "keep_history"):
             getattr(self, name).setChecked(
-                settings.value("plot/" + name, name != "keep_history", type=bool)
+                settings.value(self._plot_key + name, name != "keep_history", type=bool)
             )
         try:
-            saved = json.loads(settings.value("plot/scales", "{}", type=str))
+            saved = json.loads(settings.value(self._plot_key + "scales", "{}", type=str))
             for channel, config in saved.items():
                 scale = Scale(**config)
                 if (
@@ -1003,8 +1025,10 @@ class PlotWindow(QWidget):
         axis = self.canvas.axis
         mode = axis.active or axis.mode
         device = mode in ("auto", "device")
-        self.unit.setEnabled(device)
-        self.wrap.setEnabled(device)
+        self.unit.setEnabled(device and not self._time_field and not self._binary_fields)
+        self.wrap.setEnabled(
+            device and (self._time_field.gain == 1 if self._time_field else not self._binary_fields)
+        )
         name = {
             "auto": "Auto",
             "host": "Host ms",
@@ -1073,6 +1097,9 @@ class PlotWindow(QWidget):
     def _add_legend_button(self, name: str) -> None:
         series = self.canvas.series[name]
         series.scale = self._scales.get(name, Scale())
+        if name in self._binary_fields:
+            source = self._binary_fields[name]
+            series.scale = replace(series.scale, unit=source.unit, gain=source.gain)
         button = QPushButton(name)
         button.setObjectName("pill")
         button.setCheckable(True)

@@ -1,0 +1,46 @@
+{
+  "header": "AA 55",
+  "tail": "0D 0A",
+  "length_bytes": 1,
+  "size": 7,
+  "max_frame": 256,
+  "order": "little",
+  "crc": "crc16",
+  "crc_order": "little",
+  "coverage": "body",
+  "idle_ms": 1000,
+  "fields": [
+    {
+      "name": "seq",
+      "offset": 0,
+      "kind": "u8",
+      "gain": 1,
+      "unit": "",
+      "role": "seq"
+    },
+    {
+      "name": "rpm",
+      "offset": 1,
+      "kind": "u16",
+      "gain": 1,
+      "unit": "rpm",
+      "role": "plot"
+    },
+    {
+      "name": "Iq",
+      "offset": 3,
+      "kind": "i16",
+      "gain": 0.01,
+      "unit": "A",
+      "role": "plot"
+    },
+    {
+      "name": "Vbus",
+      "offset": 5,
+      "kind": "u16",
+      "gain": 0.01,
+      "unit": "V",
+      "role": "plot"
+    }
+  ]
+}

@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 )
 from qasync import QEventLoop  # noqa: E402
 
+from serialtool.core.binary import Field, Protocol  # noqa: E402
 from serialtool.core.commands import Command, dump_commands  # noqa: E402
 from serialtool.core.models import ConnectionState  # noqa: E402
 from serialtool.core.plot_analysis import Scale  # noqa: E402
@@ -495,6 +496,106 @@ async def exercise_profiles(window, root):
     plot.clear()
 
 
+async def exercise_protocol(window: MainWindow, root: Path):
+    window.protocol_button.click()
+    dialog = window.protocol
+    assert dialog.isVisible() and not dialog.active
+    dialog.preview()
+    assert "Valid 1" in dialog.result.toPlainText() and "-1.25 A" in dialog.result.toPlainText()
+    assert dialog.parser.stats.valid == 0 and not window.plot_window.canvas.series
+    dialog.enable.setChecked(True)
+    dialog.header.setText("!!")
+    dialog.apply_button.click()
+    assert not dialog.active and "Not applied" in dialog.notice.text()
+    dialog._example()
+    dialog.timeout.setText("80")
+    path = root / "demo.json"
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+        dialog._export()
+    dialog.revert()
+    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+        dialog._import()
+    assert not dialog.active and dialog.draft().idle_ms == 80
+    dialog.enable.setChecked(True)
+    dialog.apply_button.click()
+    assert dialog.active and window.protocol_button.isChecked()
+    window.profiles.combo.activated.emit(window.profiles.combo.findText("Power"))
+    assert not dialog.active
+    window.profiles.combo.activated.emit(0)
+    await asyncio.gather(*tuple(window._tasks))
+    assert dialog.active and dialog.parser.protocol.idle_ms == 80
+    window.log_directory = root / "binary"
+    window.raw_checkbox.setChecked(True)
+    await window._toggle_connection()
+    serial = window.service._serial
+    plot = window.plot_window
+    plot.show()
+    plot.background.setChecked(True)
+    good = bytes.fromhex("AA 55 07 01 D2 04 83 FF 6A 09 05 8D 0D 0A")
+    bad = good[:5] + b"\x05" + good[6:]
+    raw = b">fake:88\n" + bad + good
+    window.pause.setChecked(True)
+    serial.feed(raw[:-4])
+    await wait_for_received(window, len(raw) - 4)
+    assert dialog.parser.stats.crc == 1 and dialog.parser.stats.valid == 0
+    assert not plot.canvas.series
+    serial.feed(raw[-4:])
+    await wait_for_received(window, len(raw))
+    assert set(plot.canvas.series) == {"rpm", "Vbus", "Iq"}
+    scale, iq = plot.snapshot()["Iq"]
+    assert iq[0].raw == -125 and scale.apply(iq[0].raw) == -1.25 and scale.unit == "A"
+    assert dialog.parser.latest["rpm"] == 1234
+    assert not serial.transmitted
+    dialog.tabs.setCurrentIndex(2)
+    dialog._update_live()
+    assert "24.1 V" in dialog.values.toPlainText()
+    dialog.grab()
+    # Plausible but incomplete length. Recover only at the idle boundary.
+    ready = asyncio.Event()
+    dialog.recovered.connect(lambda points: ready.set())
+    partial = b"\xaa\x55\x40" + good
+    serial.feed(partial)
+    await asyncio.wait_for(ready.wait(), 3)
+    assert dialog.parser.stats.truncated == 1 and len(plot.snapshot()["Iq"][1]) == 2
+    await window._toggle_connection()
+    window.raw_checkbox.setChecked(False)
+    db = sqlite3.connect(window.service.capture_path)
+    try:
+        assert (
+            b"".join(r[0] for r in db.execute("SELECT payload FROM chunks ORDER BY id"))
+            == raw + partial
+        )
+    finally:
+        db.close()
+    # A time field drives the shared device axis; value-only fields stay off the graph.
+    dialog.populate(
+        Protocol(
+            fields=(
+                Field("time", 1, "u16", 0.5, "ms", "time"),
+                Field("Iq", 3, "i16", 0.01, "A"),
+                Field("Vbus", 5, "u16", 0.01, "V", "value"),
+            )
+        )
+    )
+    dialog.apply_button.click()
+    stamp = "2026-12-14T01:00:00.000+08:00"
+    window._on_data("RX", good, stamp)
+    assert plot.unit.currentText() == "ms" and plot.canvas.axis.active == "device"
+    assert set(plot.canvas.series) == {"Iq"} and plot.snapshot()["Iq"][1][0].x == 617
+    dialog._example()
+    dialog.apply_button.click()
+    dialog.enable.setChecked(False)
+    dialog.apply_button.click()
+    assert not dialog.active
+    window._on_data("RX", b">text:1\n", stamp)
+    assert set(plot.canvas.series) == {"text"}
+    window.pause.setChecked(False)
+    plot.clear()
+    plot.close()
+    dialog.close()
+    window._clear_terminal()
+
+
 async def exercise(window: MainWindow, directory: Path) -> None:
     window.show()
     await asyncio.sleep(0.1)
@@ -551,6 +652,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.port_combo.showPopup()
     window.port_combo.hidePopup()
     await exercise_profiles(window, directory.parent)
+    await exercise_protocol(window, directory.parent)
     exercise_inspector(window)
     exercise_stream_display(window)
     await exercise_display_batch(window)
@@ -727,7 +829,7 @@ def main() -> None:
         assert not svg_errors, "\n".join(svg_errors)
     finally:
         qInstallMessageHandler(previous_handler)
-    print("GUI smoke passed: profiles, log search, raw capture, plot, commands, serial I/O, close.")
+    print("GUI smoke passed: protocol, profiles, search, capture, plot, commands, serial I/O.")
 
 
 if __name__ == "__main__":

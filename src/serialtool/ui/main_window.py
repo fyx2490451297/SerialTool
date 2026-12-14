@@ -55,6 +55,7 @@ from serialtool.ui.log_highlighter import LogHighlighter
 from serialtool.ui.log_inspector import LogInspector
 from serialtool.ui.plot_window import PlotWindow
 from serialtool.ui.profiles import Profiles
+from serialtool.ui.protocol_window import ProtocolWindow
 from serialtool.ui.theme import (
     DEFAULT_THEME,
     Theme,
@@ -174,6 +175,9 @@ class MainWindow(QMainWindow):
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
         self.plot_window.export_requested.connect(lambda *args: self._spawn(self._write_csv(*args)))
+        self.protocol = ProtocolWindow(self)
+        self.protocol.applied.connect(self._apply_protocol)
+        self.protocol.recovered.connect(self._append_recovered)
         self.profiles = Profiles(self._settings)
         self.profiles.requested.connect(self._switch_project)
         self._build_ui()
@@ -427,6 +431,9 @@ class MainWindow(QMainWindow):
         self.find_button = QPushButton("Find")
         self.find_button.setToolTip("Search and filter monitor lines (Ctrl+F)")
         top.addWidget(self.find_button)
+        self.protocol_button = make_pill("Protocol")
+        self.protocol_button.clicked.connect(self._open_protocol)
+        top.addWidget(self.protocol_button)
         top.addStretch()
         self.rx_label = make_label("RX  0 B", "metric")
         self.tx_label = make_label("TX  0 B", "metric")
@@ -611,6 +618,8 @@ class MainWindow(QMainWindow):
         self.clear_button.setIcon(load_tinted_icon("clear.svg", icon_color, 14))
         self.export_button.setIcon(load_tinted_icon("export.svg", icon_color, 14))
         self.plot_window.apply_theme(self._theme)
+        self.protocol.setStyleSheet(self._theme.stylesheet)
+        apply_window_titlebar_theme(self.protocol, self._theme)
         self.inspector.model.theme = self._theme
         self.inspector.list.viewport().update()
         self._folder_icon_label.setPixmap(
@@ -790,6 +799,7 @@ class MainWindow(QMainWindow):
         if connected:
             self._narrow_sidebar = False
             self._fit_layout()
+            self.protocol.start_session()
             self.plot_window.start_session()
             self._plot_gap = False
             self._rx_bytes = self._tx_bytes = self._last_rx = 0
@@ -805,6 +815,7 @@ class MainWindow(QMainWindow):
                     tail = decoder.decode(b"", final=True)
                     if tail:
                         self._append_stream(direction, tail, timestamp())
+            self.protocol.finish()
             tail_points = self._plot_parser.flush()
             if tail_points and self.plot_window.capturing:
                 self.plot_window.append_points(tail_points, self._last_host_ms)
@@ -957,15 +968,39 @@ class MainWindow(QMainWindow):
                 self._stop_repeat()
             self._send_controls()
 
+    def _open_protocol(self):
+        self.protocol_button.setChecked(self.protocol.active)
+        self.protocol.show()
+        self.protocol.raise_()
+        self.protocol.activateWindow()
+
+    def _apply_protocol(self):
+        self.plot_window.save_project(self.profiles)
+        self._load_plot_source()
+
+    def _load_plot_source(self):
+        cfg = self.protocol.parser.protocol if self.protocol.active else None
+        self.protocol_button.setChecked(self.protocol.active)
+        self.protocol_button.setToolTip("Binary RX active" if cfg else "Configure binary RX")
+        self._plot_parser.reset(self.encoding_combo.currentText())
+        self._plot_gap = False
+        self.plot_window.load_project(self.profiles, cfg)
+
+    def _append_recovered(self, points):
+        if self.plot_window.capturing and not self._plot_gap:
+            self.plot_window.append_points(points, self._last_host_ms)
+
     def _on_data(self, direction: str, data: bytes, recorded_at: str) -> None:
         if direction == "RX":
             self._rx_bytes += len(data)
+            # Inspect all binary RX, even when background plot rendering is disabled.
+            binary = self.protocol.feed(data) if self.protocol.active else None
             if self.plot_window.capturing:
                 if self._plot_gap:
                     self.plot_window.canvas.axis.boundary("capture resumed")
                     self._plot_gap = False
                 self._last_host_ms = datetime.fromisoformat(recorded_at).timestamp() * 1000
-                points = self._plot_parser.feed(data)
+                points = binary if binary is not None else self._plot_parser.feed(data)
                 if points:
                     self.plot_window.append_points(points, self._last_host_ms)
             elif not self._plot_gap:
@@ -1300,7 +1335,8 @@ class MainWindow(QMainWindow):
 
     def _restore_project(self):
         settings = self.profiles
-        self.plot_window.load_project(settings)
+        self.protocol.load_project(settings)
+        self._load_plot_source()
         self.port_combo.clear()
         port = settings.value("port", "", type=str)
         if port and "://" not in port:
@@ -1370,6 +1406,7 @@ class MainWindow(QMainWindow):
             self._scan_timer.stop()
             self._stop_repeat()
             self.inspector.close()
+            self.protocol.close()
             self.plot_window.force_close()
             self.centralWidget().setEnabled(False)
             task = asyncio.create_task(self._finish_close())
