@@ -88,8 +88,8 @@ class MonitorPanel(QFrame):
         toolbar.addWidget(self.display_mode)
         toolbar.addWidget(self.encoding_combo)
         toolbar.addSpacing(4)
-        toolbar.addWidget(make_divider(vertical=True))
-        toolbar.addStretch()
+        self.divider = make_divider(vertical=True)
+        toolbar.addWidget(self.divider)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(5)
         self.options.addLayout(toolbar)
@@ -110,11 +110,14 @@ class MonitorPanel(QFrame):
         self.export_button.setToolTip(
             "Export the current view as TXT; session logging is controlled by Record log"
         )
+        self._toolbar_actions = (self.plot_button, self.clear_button, self.export_button)
+        for action in self._toolbar_actions:
+            action.setAccessibleName(action.text())
         actions = QHBoxLayout()
+        actions.setSpacing(5)
         actions.addStretch()
-        actions.addWidget(self.plot_button)
-        actions.addWidget(self.clear_button)
-        actions.addWidget(self.export_button)
+        for action in self._toolbar_actions:
+            actions.addWidget(action)
         self.toolbar.addLayout(actions)
         layout.addLayout(self.toolbar)
 
@@ -178,24 +181,34 @@ class MonitorPanel(QFrame):
         layout.addLayout(self.send_layout)
 
     def fit_controls(self, width, height):
-        compact = width < 900
         stacked = width < 580
-        self.monitor_title.setVisible(not compact)
+        self.monitor_title.setVisible(not stacked)
         direction = QBoxLayout.Direction
-        self.toolbar.setDirection(direction.TopToBottom if compact else direction.LeftToRight)
+        self.toolbar.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
         for row in (self.header, self.options, self.send_layout, self.commands.layout()):
             row.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
             row.setSpacing(4 if stacked else 8)
-        margins = (8, 6, 8, 6) if stacked else (22, 18, 22, 16)
+        icons_only = not stacked and width < 810
+        inset = 14 if width < 594 else 22
+        margins = (8, 6, 8, 6) if stacked else (inset, 18, inset, 16)
         self.layout().setContentsMargins(*margins)
         self.layout().setSpacing(5 if stacked else 12)
         self.send_editor.setFixedHeight(
             42 if stacked and height < 510 else 68 if height < 614 else 104
         )
-        if getattr(self, "_stacked", None) != stacked:
-            self._stacked = stacked
-            for button in (self.timestamps, self.autoscroll, self.wrap, self.pause):
-                button.setStyleSheet("padding: 5px 6px;" if stacked else "")
+        # Keep the terminal at the same height when the right panel opens.
+        # Compress labels before resorting to extra rows on small displays.
+        mode = (stacked, icons_only)
+        if getattr(self, "_toolbar_mode", None) == mode:
+            return
+        self._toolbar_mode = mode
+        self.divider.setVisible(not stacked and not icons_only)
+        self.toolbar.setSpacing(5 if icons_only else 8)
+        for button in (self.timestamps, self.autoscroll, self.wrap, self.pause):
+            button.setStyleSheet("padding: 5px 5px;" if stacked or icons_only else "")
+        for button in self._toolbar_actions:
+            button.setText("" if icons_only else button.accessibleName())
+            button.setStyleSheet("padding: 6px 5px;" if icons_only else "padding: 6px 9px;")
 
     def _set_wrap(self, checked: bool) -> None:
         self.terminal.setLineWrapMode(

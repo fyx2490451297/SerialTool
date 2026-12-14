@@ -334,7 +334,38 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
 
     window.monitor.send_editor.setPlainText("GET ${id}")
     panel = window.command_panel
-    window.resize(1220, 820)
+    monitor = window.monitor
+    for width in (1455, 1220):
+        window.resize(width, 820)
+        await asyncio.sleep(0)
+        terminal_top = monitor.terminal.y()
+        title_position = monitor.monitor_title.pos()
+        bar.library.click()
+        await asyncio.sleep(0)
+        assert monitor.monitor_title.isVisible()
+        assert monitor.monitor_title.pos() == title_position
+        assert monitor.terminal.y() == terminal_top
+        row = (
+            monitor.timestamps,
+            monitor.autoscroll,
+            monitor.wrap,
+            monitor.pause,
+            monitor.plot_button,
+            monitor.clear_button,
+            monitor.export_button,
+        )
+        for button in row:
+            assert (
+                abs(button.geometry().center().y() - monitor.display_mode.geometry().center().y())
+                <= 1
+            )
+            assert monitor.contentsRect().contains(button.geometry())
+            assert button.width() >= button.minimumSizeHint().width()
+        if width == 1455:
+            assert monitor.export_button.text() == "Export"
+        else:
+            assert not monitor.export_button.icon().isNull()
+        bar.library.click()
     bar.library.click()
     await asyncio.sleep(0)
     assert panel.isVisible() and window.monitor.isVisible()
