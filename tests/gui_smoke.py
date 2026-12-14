@@ -14,7 +14,16 @@ from fake_serial import FakeSerial
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QPoint, QPointF, QSettings, Qt, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtCore import (  # noqa: E402
+    QMargins,
+    QPoint,
+    QPointF,
+    QRect,
+    QSettings,
+    QSize,
+    Qt,
+    qInstallMessageHandler,
+)
 from PyQt6.QtGui import QFontDatabase, QWheelEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
@@ -26,6 +35,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
     QInputDialog,
     QLineEdit,
     QMessageBox,
+    QWidget,
 )
 from qasync import QEventLoop  # noqa: E402
 
@@ -341,6 +351,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert not sidebar.isVisible() and panel.isVisible()
     window.monitor.sidebar_button.click()
     assert sidebar.isVisible() and panel.isVisible()
+    window._fit_available_area(QRect(0, 0, 1024, 720), QMargins())
     window.resize(1024, 720)
     await asyncio.sleep(0)
     assert sidebar.isVisible() and panel.isVisible() and window.monitor.isVisible()
@@ -351,6 +362,11 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     bar.library.click()
     assert sidebar.isVisible() and panel.isVisible()
 
+    window._fit_available_area(QRect(0, 0, 1920, 1080), QMargins(8, 30, 8, 8))
+    window.resize(630, 510)
+    assert window.size() == QSize(1220, 720)
+    assert sidebar.isVisible()
+    window._fit_available_area(QRect(0, 0, 630, 510), QMargins())
     window.resize(630, 510)
     await asyncio.sleep(0)
     assert panel.isVisible() and window.monitor.isVisible()
@@ -359,6 +375,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert window.monitor.contentsRect().contains(window.monitor.send_button.geometry())
     assert window.monitor.contentsRect().contains(window.monitor.commands.geometry())
     assert window.monitor.terminal.height() > 40
+    window._fit_available_area(QRect(0, 0, 1920, 1080), QMargins())
     window.resize(1440, 820)
     await asyncio.sleep(0)
     assert panel.isVisible() and window.monitor.isVisible() and panel.width() == panel.WIDTH
@@ -679,6 +696,7 @@ async def exercise_protocol(window: MainWindow, root: Path):
 
 
 async def exercise(window: MainWindow, directory: Path) -> None:
+    assert window.size() == QSize(1220, 820)
     window.show()
     await asyncio.sleep(0.1)
     await window.tasks.drain()
@@ -689,7 +707,11 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert window.size() != original_size
     assert window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
     assert window.statusBar().isSizeGripEnabled()
+    window._fit_available_area(QRect(0, 0, 1920, 1080), QMargins(8, 30, 8, 8))
     window.resize(800, 560)
+    assert window.size() == QSize(1220, 720)
+    window._fit_available_area(QRect(0, 0, 816, 598), QMargins(8, 30, 8, 8))
+    assert window.minimumSize() == QSize(800, 560)
     await asyncio.sleep(0)
     assert not window.workspace.sidebar.isVisible() and window.monitor.isVisible()
     window.monitor.sidebar_button.click()
@@ -849,7 +871,12 @@ async def exercise(window: MainWindow, directory: Path) -> None:
         )
     assert not window.tasks.pending
     assert window.service._serial is None
+    # Simulate a small frame persisted by an older release.
+    legacy = QWidget()
+    legacy.resize(630, 510)
+    window._settings.setValue("geometry", legacy.saveGeometry())
     restored = MainWindow(window._settings)
+    assert restored.width() >= 1220 and restored.height() >= 720
     restored.show()
     await asyncio.sleep(0)
     if restored.screen().availableGeometry().width() >= restored.minimumWidth():

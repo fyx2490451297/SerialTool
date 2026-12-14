@@ -2,7 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, QStandardPaths, Qt
+from PyQt6.QtCore import QSettings, QSize, QStandardPaths, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
@@ -35,11 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
+    DEFAULT_SIZE = QSize(1220, 820)
+    MINIMUM_SIZE = QSize(1220, 720)
+
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("SerialTool")
-        self.resize(1220, 820)
-        self.setMinimumSize(630, 510)
+        self.resize(self.DEFAULT_SIZE)
+        self.setMinimumSize(self.MINIMUM_SIZE)
         self._watch_screen = False
         self._theme: Theme = get_theme(DEFAULT_THEME)
         self.finished = asyncio.Event()
@@ -154,13 +157,20 @@ class MainWindow(QMainWindow):
         apply_window_titlebar_theme(self, self._theme)
 
     def _fit_screen(self) -> None:
-        if not self.windowHandle() or not self.screen() or self.isMaximized() or self.isMinimized():
+        if not self.windowHandle() or not self.screen():
             return
         area = self.screen().availableGeometry()
-        if area.contains(self.frameGeometry()):
+        self._fit_available_area(area, self.windowHandle().frameMargins())
+
+    def _fit_available_area(self, area, margins):
+        # Fit the client area even when scaling leaves less room than the normal minimum.
+        available = area.marginsRemoved(margins).size()
+        if available.isEmpty():
             return
-        margins = self.windowHandle().frameMargins()
-        self.resize(self.size().boundedTo(area.marginsRemoved(margins).size()))
+        self.setMinimumSize(self.MINIMUM_SIZE.boundedTo(available))
+        if self.isMaximized() or self.isMinimized() or area.contains(self.frameGeometry()):
+            return
+        self.resize(self.size().boundedTo(available))
         rect = self.frameGeometry()
         self.move(
             max(area.left(), min(rect.left(), area.right() - rect.width() + 1)),
