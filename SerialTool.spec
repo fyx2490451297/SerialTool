@@ -11,7 +11,7 @@ analysis = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["serial.urlhandler"],
+    excludes=["serial.urlhandler", "PyQt5", "PySide2", "PySide6"],
     noarchive=False,
 )
 archive = PYZ(analysis.pure)
