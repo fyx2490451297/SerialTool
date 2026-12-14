@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Coroutine
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QAbstractButton,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -29,12 +31,14 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from serialtool.core.codec import DisplayDecoder, encode_payload, visible_controls
+from serialtool.core.commands import Command
 from serialtool.core.models import (
     BAUD_RATES,
     ENCODINGS,
@@ -45,6 +49,7 @@ from serialtool.core.models import (
 from serialtool.core.plotter import PlotStreamParser
 from serialtool.services.journal import timestamp
 from serialtool.services.serial_service import SerialService
+from serialtool.ui.command_bar import CommandBar
 from serialtool.ui.log_highlighter import LogHighlighter
 from serialtool.ui.plot_window import PlotWindow
 from serialtool.ui.theme import (
@@ -119,8 +124,21 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("SerialTool")
-        self.setFixedSize(1220, 820)
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
+        self.resize(1220, 820)
+        self.setMinimumSize(630, 510)
+        self._watch_screen = False
+        self._narrow_sidebar = False
+        self._wide_sidebar = True
+        self._scanning = False
+        self._ports = None
+        self._connected_at = None
+        self._session = 0
+        self._sending = False
+        self._repeat_job: tuple[Command, bytes] | None = None
+        self._repeat_timer = QTimer(self)
+        self._repeat_timer.setSingleShot(True)
+        self._repeat_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._repeat_timer.timeout.connect(self._repeat_tick)
         self._theme: Theme = get_theme(DEFAULT_THEME)
         self.finished = asyncio.Event()
         self._closing = False
@@ -165,6 +183,9 @@ class MainWindow(QMainWindow):
         self._rate_timer = QTimer(self)
         self._rate_timer.timeout.connect(self._update_rate)
         self._rate_timer.start(1000)
+        self._scan_timer = QTimer(self)
+        self._scan_timer.timeout.connect(lambda: self._spawn(self._refresh_ports(auto=True)))
+        self._scan_timer.start(2000)
         QTimer.singleShot(0, lambda: self._spawn(self._refresh_ports()))
 
     def _build_ui(self) -> None:
@@ -174,11 +195,19 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
 
         sidebar = self._build_sidebar()
-        sidebar.setFixedWidth(306)
-        layout.addWidget(sidebar)
-        layout.addWidget(self._build_monitor(), 1)
+        self.sidebar = QScrollArea()
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setFixedWidth(306)
+        self.sidebar.setWidget(sidebar)
+        layout.addWidget(self.sidebar)
+        self.monitor = self._build_monitor()
+        self.monitor.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.monitor, 1)
         self.setCentralWidget(root)
-        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().setSizeGripEnabled(True)
+        self.duration = make_label("", "muted")
+        self.statusBar().addPermanentWidget(self.duration)
         self.badge = make_label("", "badge")
         self.statusBar().addPermanentWidget(self.badge)
         self.statusBar().showMessage("Ready · select a port, then connect")
@@ -187,6 +216,15 @@ class MainWindow(QMainWindow):
         shortcut.setShortcut(QKeySequence("Ctrl+Return"))
         shortcut.triggered.connect(self._request_send)
         self.addAction(shortcut)
+        stop = QAction("Stop repeat", self)
+        stop.setShortcut(QKeySequence("Esc"))
+        stop.triggered.connect(self._stop_repeat)
+        self.addAction(stop)
+        self.stop_repeat = QPushButton("Stop repeat · Esc")
+        self.stop_repeat.setObjectName("danger")
+        self.stop_repeat.clicked.connect(self._stop_repeat)
+        self.statusBar().addPermanentWidget(self.stop_repeat)
+        self.stop_repeat.hide()
 
     def _build_sidebar(self) -> QFrame:
         card = QFrame()
@@ -196,7 +234,11 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
 
         header = QHBoxLayout()
-        header.addWidget(make_label("Connection", "section"))
+        self.back_button = QPushButton("Monitor")
+        self.back_button.clicked.connect(self._toggle_sidebar)
+        header.addWidget(self.back_button)
+        self.connection_title = make_label("Connection", "section")
+        header.addWidget(self.connection_title)
         header.addStretch()
         self.theme_button = QPushButton("Dark")
         self.theme_button.setObjectName("ghost")
@@ -221,6 +263,7 @@ class MainWindow(QMainWindow):
         self.port_combo.setToolTip("Select an available serial port")
         self.port_combo.setPlaceholderText("Select a port")
         self.port_combo.setMaxVisibleItems(12)
+        self.port_combo.currentIndexChanged.connect(self._port_info)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.setIconSize(QSize(14, 14))
         self.refresh_button.clicked.connect(lambda: self._spawn(self._refresh_ports()))
@@ -354,7 +397,11 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
 
         top = QHBoxLayout()
-        top.addWidget(make_label("Serial monitor", "section"))
+        self.sidebar_button = make_pill("Connection", True)
+        self.sidebar_button.clicked.connect(self._toggle_sidebar)
+        top.addWidget(self.sidebar_button)
+        self.monitor_title = make_label("Serial monitor", "section")
+        top.addWidget(self.monitor_title)
         top.addStretch()
         self.rx_label = make_label("RX  0 B", "metric")
         self.tx_label = make_label("TX  0 B", "metric")
@@ -366,7 +413,9 @@ class MainWindow(QMainWindow):
         top.addWidget(self.rate_label)
         layout.addLayout(top)
 
+        self.toolbar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         toolbar = QHBoxLayout()
+        self.toolbar.addLayout(toolbar)
         toolbar.setSpacing(8)
         self.display_mode = make_combo([("Text", "text"), ("HEX", "hex")])
         self.display_mode.setFixedWidth(78)
@@ -415,10 +464,13 @@ class MainWindow(QMainWindow):
             "Export the current view as TXT; session logging is controlled by Record log"
         )
         self.export_button.clicked.connect(self._export_view)
-        toolbar.addWidget(self.plot_button)
-        toolbar.addWidget(self.clear_button)
-        toolbar.addWidget(self.export_button)
-        layout.addLayout(toolbar)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(self.plot_button)
+        actions.addWidget(self.clear_button)
+        actions.addWidget(self.export_button)
+        self.toolbar.addLayout(actions)
+        layout.addLayout(self.toolbar)
 
         self.terminal = QPlainTextEdit()
         self.terminal.setObjectName("terminal")
@@ -437,11 +489,16 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.terminal, 1)
 
-        layout.addWidget(make_label("Send data", "section"))
+        self.commands = CommandBar(self._settings, self)
+        self.commands.selected.connect(self._load_command)
+        self.commands.save_requested.connect(lambda: self.commands.save(self._draft()))
+        self.commands.repeat.clicked.connect(self._toggle_repeat)
+        layout.addWidget(self.commands)
         self.send_editor = QPlainTextEdit()
         self.send_editor.setObjectName("sendEditor")
         self.send_editor.setPlaceholderText("Enter text, or in HEX mode e.g. 01 A0 FF ...")
         self.send_editor.setFixedHeight(104)
+        self.send_editor.setToolTip("Save templates with ${name} parameters via Commands")
         layout.addWidget(self.send_editor)
         send_row = QHBoxLayout()
         send_row.setSpacing(10)
@@ -472,6 +529,36 @@ class MainWindow(QMainWindow):
         send_row.addWidget(self.send_button)
         layout.addLayout(send_row)
         return card
+
+    def _toggle_sidebar(self) -> None:
+        if self.width() < 936:
+            self._narrow_sidebar = not self.sidebar.isVisible()
+        else:
+            self._wide_sidebar = not self.sidebar.isVisible()
+        self._fit_layout()
+
+    def _fit_layout(self) -> None:
+        narrow = self.width() < 936
+        opened = self._narrow_sidebar if narrow else self._wide_sidebar
+        self.sidebar_button.setChecked(opened)
+        self.sidebar.setVisible(opened)
+        self.monitor.setVisible(not (narrow and opened))
+        self.back_button.setVisible(narrow)
+        self.connection_title.setVisible(not narrow)
+        self.sidebar.setFixedWidth(self.width() if narrow and opened else 306)
+        width = self.width() - (306 if opened and not narrow else 0)
+        compact = width < 900
+        self.monitor_title.setVisible(not compact)
+        direction = QBoxLayout.Direction
+        self.toolbar.setDirection(direction.TopToBottom if compact else direction.LeftToRight)
+        self.send_editor.setFixedHeight(68 if self.height() < 650 else 104)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "monitor"):
+            if event.size().width() < 936 and event.oldSize().width() >= 936:
+                self._narrow_sidebar = False
+            self._fit_layout()
 
     def _toggle_theme(self) -> None:
         next_theme = "dark" if self._theme.name == "light" else "light"
@@ -505,8 +592,26 @@ class MainWindow(QMainWindow):
         self._update_recording_ui()
         apply_window_titlebar_theme(self, self._theme)
 
+    def _fit_screen(self) -> None:
+        if not self.windowHandle() or not self.screen() or self.isMaximized() or self.isMinimized():
+            return
+        area = self.screen().availableGeometry()
+        if area.contains(self.frameGeometry()):
+            return
+        margins = self.windowHandle().frameMargins()
+        self.resize(self.size().boundedTo(area.marginsRemoved(margins).size()))
+        rect = self.frameGeometry()
+        self.move(
+            max(area.left(), min(rect.left(), area.right() - rect.width() + 1)),
+            max(area.top(), min(rect.top(), area.bottom() - rect.height() + 1)),
+        )
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if not self._watch_screen:
+            self._watch_screen = True
+            self.windowHandle().screenChanged.connect(self._fit_screen)
+            self._fit_screen()
         apply_window_titlebar_theme(self, self._theme)
 
     def _spawn(self, operation: Coroutine[Any, Any, None]) -> None:
@@ -532,35 +637,53 @@ class MainWindow(QMainWindow):
             )
             self._report_error(f"Internal error: {error}")
 
-    async def _refresh_ports(self) -> None:
-        self.refresh_button.setEnabled(False)
-        self.connect_button.setEnabled(False)
+    async def _refresh_ports(self, auto: bool = False) -> None:
+        if self._scanning or self._closing or self.port_combo.view().isVisible():
+            return
+        self._scanning = True
+        if not auto:
+            self.refresh_button.setEnabled(False)
         try:
             ports = await self.service.available_ports()
+            if self._closing or self.port_combo.view().isVisible():
+                return
+            if auto and ports == self._ports:
+                return
+            self._ports = ports
             current = self._selected_port()
-            self.port_combo.clear()
-            for device, description in ports:
-                self.port_combo.addItem(f"{device} — {description}", device)
-            if current:
-                index = self.port_combo.findData(current)
-                if index >= 0:
+            with QSignalBlocker(self.port_combo):
+                self.port_combo.clear()
+                for device, description in ports:
+                    label = f"{device} — {description}"
+                    self.port_combo.addItem(label, device)
+                    self.port_combo.setItemData(
+                        self.port_combo.count() - 1, label, Qt.ItemDataRole.ToolTipRole
+                    )
+                if current:
+                    index = self.port_combo.findData(current)
+                    if index < 0:
+                        self.port_combo.addItem(f"{current} — not detected", current)
+                        index = self.port_combo.count() - 1
                     self.port_combo.setCurrentIndex(index)
-                else:
-                    self.port_combo.addItem(f"{current} — not detected", current)
-                    self.port_combo.setCurrentIndex(self.port_combo.count() - 1)
-            self.statusBar().showMessage(
-                f"Found {len(ports)} port(s) · select one, then connect"
-                if ports
-                else "No ports found · connect a device, check the driver, then refresh"
-            )
+            self._port_info()
+            if self.service.state == ConnectionState.DISCONNECTED:
+                self.statusBar().showMessage(
+                    f"Found {len(ports)} port(s) · select one, then connect"
+                    if ports
+                    else "No ports found · waiting for a device"
+                )
+        except SerialToolError as exc:
+            if not auto:
+                raise
+            self.statusBar().showMessage(str(exc), 3000)
         finally:
+            self._scanning = False
             self.refresh_button.setEnabled(
                 self.service.state == ConnectionState.DISCONNECTED and not self._closing
             )
-            self.connect_button.setEnabled(
-                self.service.state in (ConnectionState.DISCONNECTED, ConnectionState.CONNECTED)
-                and not self._closing
-            )
+
+    def _port_info(self) -> None:
+        self.port_combo.setToolTip(self.port_combo.currentText() or "Select an available port")
 
     def _selected_port(self) -> str:
         return self.port_combo.currentData() or ""
@@ -583,6 +706,7 @@ class MainWindow(QMainWindow):
 
     async def _toggle_connection(self) -> None:
         if self.service.state == ConnectionState.CONNECTED:
+            self._stop_repeat()
             await self.service.disconnect()
         elif self.service.state == ConnectionState.DISCONNECTED:
             config = self._config()
@@ -622,8 +746,13 @@ class MainWindow(QMainWindow):
         self.connect_button.setObjectName("danger" if connected else "primary")
         self.connect_button.style().unpolish(self.connect_button)
         self.connect_button.style().polish(self.connect_button)
-        self.send_button.setEnabled(connected and not self._closing)
+        self._session += 1
+        self._connected_at = time.monotonic() if connected else None
+        self.duration.setText("00:00:00" if connected else "")
+        self._stop_repeat()
         if connected:
+            self._narrow_sidebar = False
+            self._fit_layout()
             self.plot_window.start_session()
             self._plot_gap = False
             self._rx_bytes = self._tx_bytes = self._last_rx = 0
@@ -647,27 +776,149 @@ class MainWindow(QMainWindow):
             self._reset_decoders()
         self.statusBar().showMessage(labels[state])
 
-    def _request_send(self) -> None:
-        if self.send_button.isEnabled():
-            self.send_button.setEnabled(False)
-            self._spawn(self._send())
+    def _draft(self) -> Command:
+        return Command(
+            "",
+            "",
+            self.send_editor.toPlainText(),
+            self.send_mode.currentData(),
+            self.line_ending.currentData(),
+            self.commands.confirm.isChecked(),
+        )
 
-    async def _send(self) -> None:
-        original = self.send_editor.toPlainText()
-        try:
-            data = encode_payload(
-                original,
-                self.send_mode.currentData(),
-                self.encoding_combo.currentText(),
-                self.line_ending.currentData(),
+    def _load_command(self, cmd: Command) -> None:
+        if self._repeat_job is not None:
+            return
+        if not cmd.name:
+            self.commands.source = None
+        self.send_editor.setPlainText(cmd.body)
+        self.send_mode.setCurrentIndex(self.send_mode.findData(cmd.mode))
+        self.line_ending.setCurrentIndex(self.line_ending.findData(cmd.ending))
+        self.commands.confirm.setChecked(cmd.confirm)
+        self.send_editor.setFocus()
+
+    def _send_controls(self) -> None:
+        active = self._repeat_job is not None
+        ready = self.service.state == ConnectionState.CONNECTED and not self._closing
+        self.send_button.setEnabled(ready and not active and not self._sending)
+        self.commands.repeat.setEnabled(ready and (active or not self._sending))
+        self.stop_repeat.setVisible(active)
+        self.commands.repeat.setChecked(active)
+        self.commands.repeat.setText("Stop" if active else "Repeat")
+        for widget in (
+            self.commands.interval,
+            self.commands.library,
+            self.commands.confirm,
+            self.send_mode,
+            self.line_ending,
+            self.encoding_combo,
+        ):
+            widget.setEnabled(not active)
+        self.commands.recent.setEnabled(bool(self.commands.history) and not active)
+        self.send_editor.setReadOnly(active)
+
+    def _prepare(self, repeat: bool, cmd: Command) -> tuple[Command, bytes] | None:
+        if cmd.parameters:
+            raise SerialToolError(
+                "Unfilled parameters. Save this template under Commands, then select it "
+                "to enter values before sending."
             )
+        data = encode_payload(cmd.body, cmd.mode, self.encoding_combo.currentText(), cmd.ending)
+        if cmd.confirm or repeat:
+            prompt = f"Send {len(data)} bytes to {self._selected_port()}?"
+            if repeat:
+                prompt = (
+                    f"Repeat {len(data)} bytes on {self._selected_port()} with "
+                    f"{self.commands.interval.value()} ms between writes until stopped?"
+                )
+            box = QMessageBox(self)
+            box.setWindowTitle("Confirm transmission")
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(prompt)
+            box.setInformativeText(
+                f"{cmd.mode.upper()} · {cmd.ending.upper()}\n"
+                + cmd.body[:200]
+                + ("…" if len(cmd.body) > 200 else "")
+            )
+            buttons = QMessageBox.StandardButton
+            box.setStandardButtons(buttons.Yes | buttons.No)
+            box.setDefaultButton(buttons.No)
+            if box.exec() != buttons.Yes:
+                return None
+        return cmd, data
+
+    def _request_send(self) -> None:
+        if not self.send_button.isEnabled() or not self.monitor.isVisible():
+            return
+        session = self._session
+        try:
+            prepared = self._prepare(False, self._draft())
+        except SerialToolError as exc:
+            self._report_error(str(exc))
+            return
+        if prepared and session == self._session and not self._closing:
+            self._sending = True
+            self._send_controls()
+            self._spawn(self._send(session, prepared))
+
+    async def _send(
+        self, session: int | None = None, prepared: tuple[Command, bytes] | None = None
+    ) -> None:
+        try:
+            if session is not None and session != self._session:
+                return
+            if prepared is None:
+                prepared = self._prepare(False, self._draft())
+            if prepared is None or self._repeat_job is not None:
+                return
+            cmd, data = prepared
             await self.service.send(data)
-            if self.clear_after_send.isChecked() and self.send_editor.toPlainText() == original:
+            self.commands.remember(cmd)
+            if self.clear_after_send.isChecked() and self._draft() == cmd:
                 self.send_editor.clear()
         finally:
-            self.send_button.setEnabled(
-                self.service.state == ConnectionState.CONNECTED and not self._closing
-            )
+            self._sending = False
+            self._send_controls()
+
+    def _toggle_repeat(self) -> None:
+        if self._repeat_job is not None:
+            self._stop_repeat()
+            return
+        session = self._session
+        try:
+            prepared = self._prepare(True, self._draft())
+            if prepared and session == self._session and not self._closing:
+                self._repeat_job = prepared
+                self._repeat_tick()
+        except SerialToolError as exc:
+            self._report_error(str(exc))
+        finally:
+            self._send_controls()
+
+    def _stop_repeat(self) -> None:
+        self._repeat_job = None
+        self._repeat_timer.stop()
+        self._send_controls()
+
+    def _repeat_tick(self) -> None:
+        if self._repeat_job is not None and not self._sending:
+            self._sending = True
+            self._spawn(self._repeat_once(self._repeat_job))
+
+    async def _repeat_once(self, job: tuple[Command, bytes]) -> None:
+        try:
+            if self._repeat_job is not job:
+                return
+            cmd, data = job
+            await self.service.send(data)
+            self.commands.remember(cmd)
+            if self._repeat_job is job:
+                self._repeat_timer.start(self.commands.interval.value())
+        finally:
+            self._sending = False
+            if self._repeat_job is job and not self._repeat_timer.isActive():
+                self._stop_repeat()
+            self._send_controls()
 
     def _on_data(self, direction: str, data: bytes, recorded_at: str) -> None:
         if direction == "RX":
@@ -789,13 +1040,20 @@ class MainWindow(QMainWindow):
     def _report_error(self, message: str) -> None:
         self._on_service_error(message)
         if not self._closing:
-            QMessageBox.warning(self, "Operation failed", message)
+            dialog = QMessageBox(QMessageBox.Icon.Warning, "Operation failed", message, parent=self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.open()
 
     def _update_counters(self) -> None:
         self.rx_label.setText(f"RX  {self._rx_bytes:,} B")
         self.tx_label.setText(f"TX  {self._tx_bytes:,} B")
 
     def _update_rate(self) -> None:
+        if self._connected_at is not None:
+            elapsed = int(time.monotonic() - self._connected_at)
+            hours, seconds = divmod(elapsed, 3600)
+            minutes, seconds = divmod(seconds, 60)
+            self.duration.setText(f"{hours:02}:{minutes:02}:{seconds:02}")
         self.rate_label.setText(f"{self._rx_bytes - self._last_rx:,} B/s")
         self._last_rx = self._rx_bytes
 
@@ -908,6 +1166,11 @@ class MainWindow(QMainWindow):
     def _restore_settings(self) -> None:
         settings = self._settings
         self._theme = get_theme(settings.value("theme", DEFAULT_THEME, type=str))
+        if settings.contains("geometry"):
+            self.restoreGeometry(settings.value("geometry"))
+
+        self._wide_sidebar = settings.value("sidebar", True, type=bool)
+        self._fit_layout()
         port = settings.value("port", "", type=str)
         if port and "://" not in port:
             self.port_combo.addItem(f"{port} — last used", port)
@@ -950,6 +1213,8 @@ class MainWindow(QMainWindow):
     def _save_settings(self) -> None:
         settings = self._settings
         settings.setValue("theme", self._theme.name)
+        settings.setValue("geometry", self.saveGeometry())
+        settings.setValue("sidebar", self._wide_sidebar)
         settings.setValue("port", self._selected_port())
         settings.setValue("baudrate", self.baud_combo.currentText())
         settings.setValue("encoding", self.encoding_combo.currentText())
@@ -972,6 +1237,8 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self._closing = True
             self._rate_timer.stop()
+            self._scan_timer.stop()
+            self._stop_repeat()
             self.plot_window.force_close()
             self.centralWidget().setEnabled(False)
             task = asyncio.create_task(self._finish_close())

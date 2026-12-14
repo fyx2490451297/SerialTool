@@ -13,9 +13,17 @@ from fake_serial import FakeSerial
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QSettings, Qt, qInstallMessageHandler  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QInputDialog,
+    QLineEdit,
+    QMessageBox,
+)
 from qasync import QEventLoop  # noqa: E402
 
+from serialtool.core.commands import Command, dump_commands  # noqa: E402
 from serialtool.core.models import ConnectionState  # noqa: E402
 from serialtool.ui.main_window import MainWindow  # noqa: E402
 from serialtool.ui.theme import LOG_LEVEL_COLORS  # noqa: E402
@@ -207,6 +215,106 @@ def exercise_plot_window(window: MainWindow) -> None:
     window._clear_terminal()
 
 
+async def exercise_commands(window: MainWindow, root: Path) -> None:
+    bar = window.commands
+    assert not bar.repeat.isChecked()
+    port = window.service._serial
+    assert window.duration.text().count(":") == 2
+    with patch(
+        "serial.tools.list_ports.comports",
+        return_value=[SimpleNamespace(device="COM8", description="New", vid=4660, pid=171)],
+    ):
+        await window._refresh_ports(auto=True)
+        assert window._selected_port() == "COM3"
+        assert "not detected" in window.port_combo.currentText()
+        assert "VID:1234 PID:00AB" in window.port_combo.itemText(0)
+        assert window.service._serial is port
+    await window._refresh_ports(auto=True)
+    assert window._selected_port() == "COM3"
+    assert "Test device" in window.port_combo.toolTip()
+
+    window.send_editor.setPlainText("GET ${id}")
+    bar._populate()
+    bar.library_menu.actions()[0].trigger()
+    dialog = bar.findChild(QDialog)
+    assert dialog is not None and dialog.isVisible()
+    dialog.findChildren(QLineEdit)[-1].setText("Read")
+    dialog.accept()
+    assert bar.commands[0].name == "Read"
+    assert not port.transmitted
+    cmd = Command("Ping", "Diagnostics", "A0 ${value}", "hex", "crlf", True)
+    path = root / "templates.json"
+    path.write_text(dump_commands([cmd]), encoding="utf8")
+    buttons = QMessageBox.StandardButton
+    with (
+        patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")),
+        patch.object(QMessageBox, "question", return_value=buttons.Yes),
+    ):
+        bar._import()
+    assert bar.commands == [cmd]
+    export = root / "export.json"
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(export), "")):
+        bar._export()
+    assert path.read_text(encoding="utf8") == export.read_text(encoding="utf8")
+    bar._populate()
+    with patch.object(QInputDialog, "getText", return_value=("FE", True)):
+        bar.library_menu.actions()[2].menu().actions()[0].trigger()
+    assert window.send_editor.toPlainText() == "A0 FE"
+    assert bar.confirm.isChecked()
+    with patch.object(QMessageBox, "exec", return_value=buttons.No):
+        window.send_button.click()
+        bar.repeat.click()
+    assert not port.transmitted and not bar.history and not bar.repeat.isChecked()
+    with patch.object(QMessageBox, "exec", return_value=buttons.Yes):
+        window.send_button.click()
+    await asyncio.gather(*tuple(window._tasks))
+    assert port.transmitted == b"\xa0\xfe\r\n"
+    window.send_editor.clear()
+    bar._populate_history()
+    bar.history_menu.actions()[0].trigger()
+    assert window.send_editor.toPlainText() == "A0 FE"
+    assert bar.confirm.isChecked() and len(port.transmitted) == 4
+
+    window._load_command(Command("read", "G", "GET", "text", "lf", False))
+    bar.interval.setValue(50)
+    twice = asyncio.Event()
+
+    def sent(direction, data, stamp):
+        if len(port.transmitted) >= 12:
+            window.stop_repeat.click()
+            twice.set()
+
+    window.service.data_received.connect(sent)
+    with patch.object(QMessageBox, "exec", return_value=buttons.Yes):
+        bar.repeat.click()
+        assert not window.send_button.isEnabled()
+        await asyncio.wait_for(twice.wait(), 3)
+        window.service.data_received.disconnect(sent)
+        assert port.transmitted == b"\xa0\xfe\r\nGET\nGET\n"
+        assert not window._repeat_timer.isActive()
+        assert not bar.repeat.isChecked() and len(bar.history) == 2
+        bar.repeat.click()
+        await asyncio.gather(*tuple(window._tasks))
+        assert window._repeat_timer.isActive()
+        await window._toggle_connection()
+        assert not window._repeat_timer.isActive() and not bar.repeat.isChecked()
+        await window._toggle_connection()
+        assert not window.service._serial.transmitted
+        assert not bar.repeat.isChecked()
+        with (
+            patch.object(window.service._serial, "write", side_effect=OSError("write failed")),
+            patch.object(window, "_report_error") as report,
+        ):
+            bar.repeat.click()
+            await asyncio.gather(*tuple(window._tasks))
+            await window.service.shutdown()
+            assert report.called
+        assert not bar.repeat.isChecked() and not window._repeat_timer.isActive()
+    await window._toggle_connection()
+    assert not window.service._serial.transmitted
+    window._load_command(Command("", "", "", "text", "none", False))
+
+
 async def exercise(window: MainWindow, directory: Path) -> None:
     window.show()
     await asyncio.sleep(0.1)
@@ -215,12 +323,26 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert window.baud_combo.isEditable()
     original_size = window.size()
     window.resize(original_size.width() + 100, original_size.height() + 100)
-    assert window.size() == original_size
-    assert not window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
-    assert not window.statusBar().isSizeGripEnabled()
+    assert window.size() != original_size
+    assert window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    assert window.statusBar().isSizeGripEnabled()
+    window.resize(800, 560)
+    await asyncio.sleep(0)
+    assert not window.sidebar.isVisible() and window.monitor.isVisible()
+    window.sidebar_button.click()
+    assert window.sidebar.isVisible() and not window.monitor.isVisible()
+    window.back_button.click()
+    assert window.monitor.isVisible()
+    window.resize(1220, 820)
+    await asyncio.sleep(0)
+    assert window.sidebar.isVisible()
+    window.sidebar_button.click()
+    assert not window.sidebar.isVisible()
+    window.sidebar_button.click()
+    await asyncio.sleep(0)
     sidebar = window.connect_button.parentWidget()
     monitor = window.terminal.parentWidget()
-    assert sidebar.geometry().right() < monitor.geometry().left()
+    assert window.sidebar.geometry().right() < monitor.geometry().left()
     sidebar_width = sidebar.width()
     for widget in (
         window.port_combo,
@@ -262,6 +384,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.encoding_combo.setCurrentText("utf-8")
     await window._toggle_connection()
     assert window.send_button.isEnabled()
+    await exercise_commands(window, directory.parent)
     window.send_editor.setPlainText("串口收发测试")
     await window._send()
     window.service._serial.feed("串口接收测试".encode())
@@ -324,6 +447,16 @@ async def exercise(window: MainWindow, directory: Path) -> None:
         )
     assert not window._tasks
     assert window.service._serial is None
+    restored = MainWindow(window._settings)
+    restored.show()
+    await asyncio.sleep(0)
+    if restored.screen().availableGeometry().width() >= restored.minimumWidth():
+        assert restored.screen().availableGeometry().contains(restored.frameGeometry())
+    assert restored.commands.commands[0].name == "Ping"
+    assert not restored.commands.history and not restored.commands.repeat.isChecked()
+    assert restored.service._serial is None
+    restored.close()
+    await restored.finished.wait()
 
 
 async def run_smoke(window: MainWindow, directory: Path) -> None:
@@ -365,7 +498,7 @@ def main() -> None:
         assert not svg_errors, "\n".join(svg_errors)
     finally:
         qInstallMessageHandler(previous_handler)
-    print("GUI smoke passed: stream, log colors, live recording switch, serial I/O, close.")
+    print("GUI smoke passed: layout, plot, commands, repeat, ports, logs, serial I/O, close.")
 
 
 if __name__ == "__main__":

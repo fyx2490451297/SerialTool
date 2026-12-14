@@ -166,13 +166,19 @@ QLabel#statusPill {{
     border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;
 }}
 QLabel#metric {{ color: {metric_color}; font-size: 15px; font-weight: 600; }}
-QLineEdit, QComboBox, QPlainTextEdit {{
+QMenu {{ background: {bg_surface}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 6px 24px 6px 12px; }}
+QMenu::item:selected {{ background: {selection_bg}; color: {selection_fg}; }}
+QMenu::separator {{ height: 1px; background: {border_subtle}; margin: 4px; }}
+QSpinBox, QLineEdit, QComboBox, QPlainTextEdit {{
     background: {bg_control}; border: 1px solid {border};
     border-radius: 7px; padding: 6px 9px;
     selection-background-color: {selection_bg}; selection-color: {selection_fg};
     placeholder-text-color: {text_muted};
 }}
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {border_focus}; }}
+QSpinBox:focus, QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{
+    border: 1px solid {border_focus};
+}}
 QComboBox {{ min-height: 20px; padding-right: 22px; }}
 QComboBox QLineEdit {{ background: transparent; border: none; border-radius: 0; padding: 0; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "查询版本",
+    "group": "诊断",
+    "body": "GET VERSION",
+    "mode": "text",
+    "ending": "crlf",
+    "confirm": false
+  },
+  {
+    "name": "读取参数",
+    "group": "诊断",
+    "body": "GET ${key}",
+    "mode": "text",
+    "ending": "lf",
+    "confirm": false
+  },
+  {
+    "name": "示例 HEX 帧",
+    "group": "协议示例",
+    "body": "AA 55 ${byte}",
+    "mode": "hex",
+    "ending": "none",
+    "confirm": true
+  }
+]

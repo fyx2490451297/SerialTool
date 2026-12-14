@@ -34,7 +34,14 @@ class SerialService(QObject):
     @staticmethod
     async def available_ports() -> list[tuple[str, str]]:
         def enumerate_ports() -> list[tuple[str, str]]:
-            return sorted((port.device, port.description) for port in list_ports.comports())
+            result = []
+            for port in list_ports.comports():
+                description = port.description or "Serial device"
+                vid, pid = getattr(port, "vid", None), getattr(port, "pid", None)
+                if vid is not None and pid is not None:
+                    description += f" · VID:{vid:04X} PID:{pid:04X}"
+                result.append((port.device, description))
+            return sorted(result)
 
         try:
             return await asyncio.to_thread(enumerate_ports)
