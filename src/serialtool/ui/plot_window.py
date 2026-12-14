@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QCloseEvent,
     QColor,
@@ -20,15 +22,24 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from serialtool.core.plot_analysis import Sample, Scale, Snapshot, measure, viewport
 from serialtool.core.plot_axis import MAX_CHANNEL_LENGTH, MAX_CHANNELS, PlotAxis
 from serialtool.core.plotter import PlotPoint
 from serialtool.ui.theme import (
@@ -68,10 +79,33 @@ WINDOW_SIZE_OPTIONS = (100, 200, 500, 1000, 2000)
 class PlotSeries:
     name: str
     color_index: int
-    points: deque[tuple[float, float]] = field(default_factory=deque)
+    live: deque[Sample] = field(default_factory=deque)
     visible: bool = True
-    segments: deque[int] = field(default_factory=deque)
-    last_value: float = 0.0
+    frozen: tuple[Sample, ...] | None = None
+    scale: Scale = field(default_factory=Scale)
+
+    @property
+    def samples(self):
+        return self.live if self.frozen is None else self.frozen
+
+    @property
+    def last_value(self):
+        return self.samples[-1].raw
+
+    @property
+    def points(self):
+        return [(sample.x, sample.raw) for sample in self.samples]
+
+    @property
+    def segments(self):
+        return [sample.segment for sample in self.samples]
+
+    def nearest(self, x: float) -> Sample:
+        samples = self.samples
+        i = bisect_left(samples, x, key=lambda s: s.x)
+        if i == len(samples) or (i and x - samples[i - 1].x <= samples[i].x - x):
+            i -= 1
+        return samples[i]
 
 
 def _format_tick(value: float) -> str:
@@ -99,6 +133,10 @@ def _color_dot_icon(color: str, size: int = 10) -> QPixmap:
 class PlotCanvas(QWidget):
     """High-FPS anti-aliased multi-channel waveform canvas."""
 
+    freeze_requested = pyqtSignal()
+    live_requested = pyqtSignal()
+    selection_changed = pyqtSignal()
+
     def __init__(self, theme: Theme, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._theme = theme
@@ -107,12 +145,19 @@ class PlotCanvas(QWidget):
         self._window_size = 500
         self._auto_y = True
         self._paused = False
-        self._locked_y: tuple[float, float] | None = None
+        self._locked_y = {}
+        self.plot_rect = QRectF()
+        self.view = None
+        self.cursors: list[float] = []
+        self.measuring = False
+        self.channel = ""
+        self._drag = None
+        self._drag_cursor = None
         self._hover_pos: QPointF | None = None
         self._dirty = False
 
         self.setMouseTracking(True)
-        self.setMinimumHeight(260)
+        self.setMinimumHeight(185)
 
         self._repaint_timer = QTimer(self)
         self._repaint_timer.setInterval(33)
@@ -134,28 +179,44 @@ class PlotCanvas(QWidget):
     def set_window_size(self, size: int) -> None:
         self._window_size = max(10, size)
         for item in self._series.values():
-            item.points = deque(item.points, maxlen=self._window_size)
-            item.segments = deque(item.segments, maxlen=self._window_size)
+            item.live = deque(item.live, maxlen=self._window_size)
         self.update()
 
     def set_auto_y(self, enabled: bool) -> None:
         self._auto_y = enabled
-        if enabled:
-            self._locked_y = None
-        else:
-            self._locked_y = self._compute_y_range()
+        self._locked_y.clear()
         self.update()
 
     def set_paused(self, paused: bool) -> None:
+        if paused == self._paused:
+            return
         self._paused = paused
+        self.unsetCursor()
+        for series in self._series.values():
+            series.frozen = tuple(series.live) if paused else None
+        self.view = None
+        self._drag = self._drag_cursor = None
+        self.cursors.clear()
+        self.update()
+
+    def reset_selection(self):
+        self.cursors.clear()
+        self._drag_cursor = None
+        self.selection_changed.emit()
+        self.update()
+
+    def color(self, series):
+        return series.scale.color or self.series_color(series.color_index)
 
     def set_channel_visible(self, name: str, visible: bool) -> None:
         if name in self._series:
             self._series[name].visible = visible
+            if self.view is not None:
+                self.view = viewport(self.bounds(), *self.view)
             self.update()
 
     def append_points(self, points: list[PlotPoint], host_ms: float) -> list[str]:
-        if self._paused or not points:
+        if not points:
             return []
         added_channels: list[str] = []
         for point in points:
@@ -172,20 +233,24 @@ class PlotCanvas(QWidget):
                 series = PlotSeries(
                     name=point.channel,
                     color_index=len(self._series),
-                    points=deque(maxlen=self._window_size),
-                    segments=deque(maxlen=self._window_size),
+                    live=deque(maxlen=self._window_size),
+                    frozen=() if self._paused else None,
                 )
                 self._series[point.channel] = series
                 added_channels.append(point.channel)
-            series.segments.append(self.axis.segment)
-            series.last_value = point.value
-            series.points.append((x_val, point.value))
-        self._dirty = True
+            series.live.append(
+                Sample(point.frame, self.axis.segment, x_val, point.value, host_ms, point.x)
+            )
+        if not self._paused:
+            self._dirty = True
         return added_channels
 
     def clear(self) -> None:
         self._series.clear()
-        self._locked_y = None
+        self._locked_y.clear()
+        self.view = None
+        self.cursors.clear()
+        self.plot_rect = QRectF()
         self._dirty = False
         self.update()
 
@@ -194,10 +259,72 @@ class PlotCanvas(QWidget):
             self._dirty = False
             self.update()
 
+    def bounds(self):
+        visible = self._visible_series()
+        return self._compute_x_range(visible) if visible else (0.0, 1.0)
+
+    def x_at(self, px):
+        start, end = self.view or self.bounds()
+        fraction = (px - self.plot_rect.left()) / max(1, self.plot_rect.width())
+        return start + max(0, min(1, fraction)) * (end - start)
+
+    def wheelEvent(self, event):
+        if not self.plot_rect.contains(event.position()) or not event.angleDelta().y():
+            return
+        self.freeze_requested.emit()
+        start, end = self.view or self.bounds()
+        x = self.x_at(event.position().x())
+        factor = 0.8 if event.angleDelta().y() > 0 else 1.25
+        self.view = viewport(self.bounds(), x + (start - x) * factor, x + (end - x) * factor)
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.live_requested.emit()
+
+    def _snap(self, px):
+        series = self._series.get(self.channel)
+        if series is None or not series.samples:
+            return
+        self.cursors[self._drag_cursor] = series.nearest(self.x_at(px)).x
+        self.selection_changed.emit()
+        self.update()
+
+    def mousePressEvent(self, event):
+        if not self.plot_rect.contains(event.position()) or not self._visible_series():
+            return
+        px = event.position().x()
+        if self.measuring and event.button() == Qt.MouseButton.LeftButton:
+            series = self._series.get(self.channel)
+            if not series or not series.samples:
+                return
+            if len(self.cursors) < 2:
+                self._drag_cursor = len(self.cursors)
+                self.cursors.append(0.0)
+            else:
+                self._drag_cursor = min(
+                    range(2), key=lambda i: abs(self.cursors[i] - self.x_at(px))
+                )
+            self._snap(px)
+        elif event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+            self.freeze_requested.emit()
+            self._drag = (px, self.view or self.bounds())
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = self._drag_cursor = None
+        self.unsetCursor()
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self._hover_pos = event.position()
+        if self._drag_cursor is not None:
+            self._snap(event.position().x())
+        elif self._drag:
+            px, (start, end) = self._drag
+            shift = (px - event.position().x()) * (end - start) / max(1, self.plot_rect.width())
+            self.view = viewport(self.bounds(), start + shift, end + shift)
         self.update()
-        super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:  # type: ignore[override]
         self._hover_pos = None
@@ -205,26 +332,40 @@ class PlotCanvas(QWidget):
         super().leaveEvent(event)
 
     def _visible_series(self) -> list[PlotSeries]:
-        return [s for s in self._series.values() if s.visible and s.points]
+        return [s for s in self._series.values() if s.visible and s.samples]
 
     def _compute_x_range(self, visible: list[PlotSeries]) -> tuple[float, float]:
-        x_min = min(s.points[0][0] for s in visible)
-        x_max = max(s.points[-1][0] for s in visible)
+        x_min = min(s.samples[0].x for s in visible)
+        x_max = max(s.samples[-1].x for s in visible)
         if x_max <= x_min:
-            x_max = x_min + 1.0
+            x_max = x_min + max(1.0, math.ulp(x_min))
         return x_min, x_max
 
-    def _compute_y_range(self) -> tuple[float, float]:
-        visible = self._visible_series()
-        if not visible:
+    def _y_range(self, right: bool):
+        if not self._auto_y and right in self._locked_y:
+            return self._locked_y[right]
+        values = [
+            s.scale.apply(p.raw)
+            for s in self._visible_series()
+            if s.scale.right == right
+            for p in s.samples
+            if not self.view or self.view[0] <= p.x <= self.view[1]
+        ]
+        if not values:
+            values = [
+                s.scale.apply(p.raw)
+                for s in self._visible_series()
+                if s.scale.right == right
+                for p in s.samples
+            ]
+        if not values:
             return -1.0, 1.0
-        y_min = min(y for s in visible for _, y in s.points)
-        y_max = max(y for s in visible for _, y in s.points)
-        if y_max == y_min:
-            pad = max(abs(y_min) * 0.1, 1.0)
-            return y_min - pad, y_max + pad
-        pad = (y_max - y_min) * 0.08
-        return y_min - pad, y_max + pad
+        lo, hi = min(values), max(values)
+        pad = (hi - lo) * 0.08 if hi != lo else max(abs(lo) * 0.1, 1)
+        result = (lo - pad, hi + pad)
+        if not self._auto_y:
+            self._locked_y[right] = result
+        return result
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -246,43 +387,49 @@ class PlotCanvas(QWidget):
 
         visible = self._visible_series()
         if not visible:
+            self.plot_rect = QRectF()
             self._paint_empty_state(painter, outer, hint_title, hint_fg)
             painter.end()
             return
 
-        left_pad, right_pad, top_pad, bottom_pad = 64.0, 18.0, 16.0, 30.0
-        plot_rect = QRectF(
-            left_pad,
-            top_pad,
-            max(10.0, self.width() - left_pad - right_pad),
-            max(10.0, self.height() - top_pad - bottom_pad),
+        sides = {s.scale.right for s in visible}
+        left_pad = 78 if False in sides else 20
+        right_pad = 78 if True in sides else 20
+        self.plot_rect = plot_rect = QRectF(
+            left_pad, 30, self.width() - left_pad - right_pad, self.height() - 64
         )
-
-        x_min, x_max = self._compute_x_range(visible)
-        if self._auto_y or self._locked_y is None:
-            y_min, y_max = self._compute_y_range()
-        else:
-            y_min, y_max = self._locked_y
-
+        x_min, x_max = self.view or self._compute_x_range(visible)
+        ranges = {right: self._y_range(right) for right in sides}
         axis_font = QFont("Consolas", 9)
         painter.setFont(axis_font)
         metrics = QFontMetrics(axis_font)
-
-        # Horizontal grid & Y labels
-        y_steps = 5
-        for i in range(y_steps + 1):
-            frac = i / y_steps
-            y_val = y_max - frac * (y_max - y_min)
+        for i in range(6):
+            frac = i / 5
             y_px = plot_rect.top() + frac * plot_rect.height()
             painter.setPen(QPen(grid, 1.0))
             painter.drawLine(QPointF(plot_rect.left(), y_px), QPointF(plot_rect.right(), y_px))
-            painter.setPen(axis_fg)
-            label = _format_tick(y_val)
+        for right, (y_min, y_max) in ranges.items():
+            group = [s for s in visible if s.scale.right == right]
+            units = list(dict.fromkeys(s.scale.unit for s in group if s.scale.unit))
+            title = ("R" if right else "L") + (" · " + "/".join(units) if units else "")
+            painter.setPen(QColor(self.color(group[0])))
+            align = Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft
             painter.drawText(
-                QRectF(4, y_px - metrics.height() / 2, left_pad - 12, metrics.height()),
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                label,
+                QRectF(9, 3, self.width() - 18, 20),
+                align,
+                metrics.elidedText(title, Qt.TextElideMode.ElideRight, self.width() // 2 - 15),
             )
+            painter.setPen(axis_fg)
+            for i in range(6):
+                frac = i / 5
+                y_px = plot_rect.top() + frac * plot_rect.height()
+                x = plot_rect.right() + 8 if right else 3
+                painter.drawText(
+                    QRectF(x, y_px - 10, 67, 20),
+                    (Qt.AlignmentFlag.AlignLeft if right else Qt.AlignmentFlag.AlignRight)
+                    | Qt.AlignmentFlag.AlignVCenter,
+                    _format_tick(y_max - frac * (y_max - y_min)),
+                )
 
         # Vertical grid & X labels
         x_steps = min(5, max(1, int(plot_rect.width() / 126)))
@@ -303,6 +450,7 @@ class PlotCanvas(QWidget):
             )
 
         # Emphasize zero line when visible
+        y_min, y_max = ranges[False] if False in sides else ranges[True]
         if y_min < 0.0 < y_max:
             zero_y = plot_rect.bottom() - ((0.0 - y_min) / (y_max - y_min)) * plot_rect.height()
             painter.setPen(QPen(zero_line, 1.1, Qt.PenStyle.DashLine))
@@ -312,38 +460,56 @@ class PlotCanvas(QWidget):
         painter.save()
         painter.setClipRect(plot_rect)
         x_span = x_max - x_min
-        y_span = y_max - y_min
         for series in visible:
+            y_min, y_max = ranges[series.scale.right]
             path = QPainterPath()
             previous = None
-            painter.setPen(QPen(QColor(self.series_color(series.color_index)), 2.5))
-            for (x_val, y_val), segment in zip(series.points, series.segments, strict=True):
-                px = plot_rect.left() + ((x_val - x_min) / x_span) * plot_rect.width()
-                py = plot_rect.bottom() - ((y_val - y_min) / y_span) * plot_rect.height()
-                if segment != previous:
+            color = QColor(self.color(series))
+            painter.setPen(QPen(color, 3.0))
+            for sample in series.samples:
+                px = plot_rect.left() + (sample.x - x_min) / x_span * plot_rect.width()
+                value = series.scale.apply(sample.raw)
+                py = plot_rect.bottom() - (value - y_min) / (y_max - y_min) * plot_rect.height()
+                if sample.segment != previous:
                     path.moveTo(px, py)
                     painter.drawPoint(QPointF(px, py))
-                    previous = segment
+                    previous = sample.segment
                 else:
                     path.lineTo(px, py)
-            pen = QPen(QColor(self.series_color(series.color_index)), 1.9)
+            pen = QPen(color, 1.9)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            if len(series.points) == 1:
-                x_val, y_val = series.points[0]
-                px = plot_rect.left() + ((x_val - x_min) / x_span) * plot_rect.width()
-                py = plot_rect.bottom() - ((y_val - y_min) / y_span) * plot_rect.height()
-                painter.setBrush(QColor(self.series_color(series.color_index)))
-                painter.drawEllipse(QPointF(px, py), 3.0, 3.0)
-            else:
-                painter.drawPath(path)
+            painter.drawPath(path)
+        positions = [
+            plot_rect.left() + (x - x_min) / x_span * plot_rect.width() for x in self.cursors
+        ]
+        if len(positions) == 2:
+            painter.fillRect(
+                QRectF(
+                    min(positions),
+                    plot_rect.top(),
+                    abs(positions[1] - positions[0]),
+                    plot_rect.height(),
+                ),
+                QColor(64, 135, 240, 26),
+            )
+        for idx, px in enumerate(positions):
+            painter.setPen(QPen(QColor("#d97706" if idx else "#0d9488"), 1.5))
+            painter.drawLine(QPointF(px, plot_rect.top()), QPointF(px, plot_rect.bottom()))
+            painter.drawText(
+                QPointF(px + 4 if px < plot_rect.right() - 16 else px - 13, plot_rect.top() + 15),
+                "AB"[idx],
+            )
         painter.restore()
-
-        # Crosshair & tooltip on hover
-        if self._hover_pos is not None and plot_rect.contains(self._hover_pos):
-            self._paint_crosshair(painter, plot_rect, visible, x_min, x_max, y_min, y_max, dark)
+        if (
+            self._hover_pos is not None
+            and plot_rect.contains(self._hover_pos)
+            and not self.measuring
+            and not self._drag
+        ):
+            self._paint_crosshair(painter, plot_rect, visible, x_min, x_max, ranges, dark)
 
         painter.end()
 
@@ -376,8 +542,7 @@ class PlotCanvas(QWidget):
         visible: list[PlotSeries],
         x_min: float,
         x_max: float,
-        y_min: float,
-        y_max: float,
+        ranges: dict[bool, tuple[float, float]],
         dark: bool,
     ) -> None:
         assert self._hover_pos is not None
@@ -391,26 +556,18 @@ class PlotCanvas(QWidget):
 
         rows: list[tuple[str, str, str]] = []
         x_span = x_max - x_min
-        y_span = y_max - y_min
         for series in visible:
-            xs = [pt[0] for pt in series.points]
-            pos = bisect_left(xs, target_x)
-            if pos <= 0:
-                nearest = series.points[0]
-            elif pos >= len(series.points):
-                nearest = series.points[-1]
-            else:
-                before = series.points[pos - 1]
-                after = series.points[pos]
-                nearest = before if abs(before[0] - target_x) <= abs(after[0] - target_x) else after
-            color = self.series_color(series.color_index)
-            px = plot_rect.left() + ((nearest[0] - x_min) / x_span) * plot_rect.width()
-            py = plot_rect.bottom() - ((nearest[1] - y_min) / y_span) * plot_rect.height()
+            nearest = series.nearest(target_x)
+            color = self.color(series)
+            y_min, y_max = ranges[series.scale.right]
+            value = series.scale.apply(nearest.raw)
+            px = plot_rect.left() + ((nearest.x - x_min) / x_span) * plot_rect.width()
+            py = plot_rect.bottom() - ((value - y_min) / (y_max - y_min)) * plot_rect.height()
             if plot_rect.contains(QPointF(px, py)):
                 painter.setPen(QPen(QColor("#ffffff" if dark else "#ffffff"), 1.5))
                 painter.setBrush(QColor(color))
                 painter.drawEllipse(QPointF(px, py), 3.6, 3.6)
-            rows.append((color, series.name, _format_tick(nearest[1])))
+            rows.append((color, series.name, f"{_format_tick(value)} {series.scale.unit}"))
 
         if not rows:
             return
@@ -447,6 +604,8 @@ class PlotCanvas(QWidget):
 class PlotWindow(QWidget):
     """Independent, resizable real-time waveform viewer."""
 
+    export_requested = pyqtSignal(object, str, str, object)
+
     def __init__(self, theme: Theme | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self._theme = theme or get_theme(DEFAULT_THEME)
@@ -454,7 +613,7 @@ class PlotWindow(QWidget):
         self._legend_buttons: dict[str, QPushButton] = {}
 
         self.setWindowTitle("SerialTool · Plot")
-        self.resize(860, 520)
+        self.resize(QSize(980, 640).boundedTo(self.screen().availableSize() - QSize(12, 44)))
         self.setMinimumSize(560, 360)
 
         layout = QVBoxLayout(self)
@@ -550,13 +709,14 @@ class PlotWindow(QWidget):
         self._legend_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self._legend_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._legend_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._legend_scroll.setFixedHeight(36)
+        self._legend_scroll.setFixedHeight(41)
         self._legend_scroll.setWidget(self._legend_container)
         self._legend_scroll.hide()
         layout.addWidget(self._legend_scroll)
 
         self.canvas = PlotCanvas(self._theme, self)
         layout.addWidget(self.canvas, 1)
+        self._build_analysis(layout)
 
         self._legend_timer = QTimer(self)
         self._legend_timer.setInterval(120)
@@ -566,6 +726,212 @@ class PlotWindow(QWidget):
         self.apply_theme(self._theme)
         self._update_status()
 
+    def _build_analysis(self, layout):
+        row = QHBoxLayout()
+        self.channel = QComboBox()
+        self.channel.setMinimumContentsLength(9)
+        self.channel.setMaximumWidth(180)
+        self.channel.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.channel.currentTextChanged.connect(self._select_channel)
+        self.settings_button = QPushButton("Scale…")
+        self.settings_button.clicked.connect(self._configure)
+        self.measure_button = QPushButton("A / B")
+        self.measure_button.setObjectName("pill")
+        self.measure_button.setCheckable(True)
+        self.measure_button.toggled.connect(self._toggle_measure)
+        self.reset_button = QPushButton("Reset cursors")
+        self.reset_button.clicked.connect(self.canvas.reset_selection)
+        self.fit_button = QPushButton("Fit X")
+        self.fit_button.clicked.connect(self._fit_x)
+        self.csv_button = QPushButton("Export CSV")
+        self.csv_button.clicked.connect(self._export_csv)
+        self.csv_button.setToolTip("Export all retained channels, including hidden ones")
+        for widget in (
+            self.channel,
+            self.settings_button,
+            self.measure_button,
+            self.reset_button,
+            self.fit_button,
+        ):
+            row.addWidget(widget)
+        row.addStretch()
+        row.addWidget(self.csv_button)
+        layout.addLayout(row)
+        self.readout = QLabel()
+        self.readout.setTextFormat(Qt.TextFormat.PlainText)
+        self.readout.setWordWrap(True)
+        self.readout.setObjectName("muted")
+        self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.readout)
+        self.canvas.freeze_requested.connect(lambda: self.pause_button.setChecked(True))
+        self.canvas.live_requested.connect(lambda: self.pause_button.setChecked(False))
+        self.canvas.selection_changed.connect(self._measurement)
+        self._measurement()
+
+    def _fit_x(self):
+        self.canvas.view = None
+        self.canvas.update()
+
+    def _select_channel(self, name):
+        self.canvas.channel = name
+        if self.canvas.measuring and name in self._legend_buttons:
+            self._legend_buttons[name].setChecked(True)
+        self.canvas.reset_selection()
+
+    def _toggle_measure(self, enabled):
+        if enabled:
+            self.pause_button.setChecked(True)
+            button = self._legend_buttons.get(self.channel.currentText())
+            if button:
+                button.setChecked(True)
+        self.canvas.measuring = enabled
+        self.canvas.reset_selection()
+
+    def _x_unit(self):
+        return {"frame": "frame", "host": "ms", "device": self.unit.currentText()}.get(
+            self.canvas.axis.active, ""
+        )
+
+    def _measurement(self):
+        series = self.canvas.series.get(self.channel.currentText())
+        self.settings_button.setEnabled(series is not None)
+        self.measure_button.setEnabled(series is not None)
+        self.csv_button.setEnabled(bool(self.canvas.series))
+        self.reset_button.setVisible(self.canvas.measuring)
+        if not self.canvas.measuring:
+            self.readout.setText("Wheel to zoom · Drag to pan · Double-click to follow live data")
+            return
+        if not series or not series.samples:
+            self.readout.setText("No samples in this snapshot. Resume live capture.")
+            return
+        xs = self.canvas.cursors
+        if len(xs) < 2:
+            self.readout.setText(
+                "Click to set A, then B · Drag to adjust · Middle-drag to pan"
+                if not xs
+                else f"A = {xs[0]:.12g} · Click to set B"
+            )
+            return
+        a, b = (series.nearest(x) for x in xs)
+        if a.segment != b.segment:
+            self.readout.setText("Different segments · Select two samples within one segment.")
+            return
+        scale = series.scale
+        stats = measure(series.samples, scale, a.x, b.x)
+        if stats is None:
+            self.readout.setText("No finite measurement · Check channel scaling.")
+            return
+        av, bv = scale.apply(a.raw), scale.apply(b.raw)
+        label = "Δframes" if self.canvas.axis.active == "frame" else "Δt"
+        if self._x_unit() == "ticks":
+            label = "ΔX"
+        unit = "" if label == "Δframes" else self._x_unit()
+        self.readout.setText(
+            f"A ({a.x:.12g}, {av:.6g})    B ({b.x:.12g}, {bv:.6g})    "
+            f"{label} {b.x - a.x:.8g} {unit}    ΔY {bv - av:.6g} {scale.unit}\n"
+            f"N {stats.count}    Min {stats.low:.6g}    Max {stats.high:.6g}    "
+            f"Mean {stats.mean:.6g}    RMS {stats.rms:.6g}    P–P {stats.peak:.6g} {scale.unit}"
+        )
+
+    def _configure(self):
+        series = self.canvas.series.get(self.channel.currentText())
+        if not series:
+            return
+        dlg = QDialog(self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dlg.setWindowTitle(f"Display scale · {series.name}")
+        form = QFormLayout(dlg)
+        scale = series.scale
+        side = QComboBox()
+        side.addItems(["Left", "Right"])
+        side.setCurrentIndex(int(scale.right))
+        unit = QLineEdit(scale.unit)
+        unit.setMaxLength(16)
+        gain = QLineEdit(str(scale.gain))
+        offset = QLineEdit(str(scale.offset))
+        color = QPushButton(scale.color or "Theme default")
+
+        def pick():
+            choice = QColorDialog.getColor(QColor(self.canvas.color(series)), dlg)
+            if choice.isValid():
+                color.setText(choice.name())
+
+        color.clicked.connect(pick)
+        for label, widget in (
+            ("Y axis", side),
+            ("Unit", unit),
+            ("Gain", gain),
+            ("Offset", offset),
+            ("Color", color),
+        ):
+            form.addRow(label, widget)
+        form.addRow(QLabel("Displayed value = raw × gain + offset"))
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.Reset
+        )
+        form.addRow(buttons)
+
+        def reset():
+            side.setCurrentIndex(0)
+            unit.clear()
+            gain.setText("1")
+            offset.setText("0")
+            color.setText("Theme default")
+
+        def apply():
+            try:
+                g, o = float(gain.text()), float(offset.text())
+                if not math.isfinite(g) or not math.isfinite(o):
+                    raise ValueError
+            except ValueError:
+                QMessageBox.warning(
+                    dlg, "Invalid scale", "Enter finite numbers for gain and offset."
+                )
+                return
+            if self.canvas.series.get(series.name) is series:
+                self.set_scale(
+                    series.name,
+                    Scale(
+                        unit.text().strip(),
+                        g,
+                        o,
+                        bool(side.currentIndex()),
+                        color.text() if color.text().startswith("#") else "",
+                    ),
+                )
+            dlg.accept()
+
+        buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(reset)
+        buttons.accepted.connect(apply)
+        buttons.rejected.connect(dlg.reject)
+        dlg.open()
+
+    def set_scale(self, name, scale):
+        series = self.canvas.series[name]
+        series.scale = scale
+        self.canvas.set_auto_y(self.auto_y_button.isChecked())
+        self._apply_legend_dot(self._legend_buttons[name], series)
+        self._refresh_legend_values()
+        self._measurement()
+
+    def snapshot(self) -> Snapshot:
+        return {
+            name: (s.scale, tuple(s.samples)) for name, s in self.canvas.series.items() if s.samples
+        }
+
+    def _export_csv(self):
+        data = self.snapshot()
+        if not data:
+            return
+        basis, unit = self.canvas.axis.active, self._x_unit()
+        filename, _ = QFileDialog.getSaveFileName(self, "Export plot", "plot.csv", "CSV (*.csv)")
+        if filename:
+            self.export_requested.emit(Path(filename), basis, unit, data)
+
     def apply_theme(self, theme: Theme) -> None:
         self._theme = theme
         self.setStyleSheet(theme.stylesheet)
@@ -574,7 +940,7 @@ class PlotWindow(QWidget):
         for name, button in self._legend_buttons.items():
             series = self.canvas.series.get(name)
             if series is not None:
-                self._apply_legend_dot(button, series.color_index)
+                self._apply_legend_dot(button, series)
         apply_window_titlebar_theme(self, theme)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
@@ -623,7 +989,10 @@ class PlotWindow(QWidget):
             self._add_legend_button(name)
 
     def clear(self) -> None:
+        self.pause_button.setChecked(False)
         self.canvas.clear()
+        self.channel.clear()
+        self._measurement()
         self.canvas.axis = PlotAxis(self.mode.currentData(), self.wrap.currentData())
         self._update_status()
         for button in self._legend_buttons.values():
@@ -653,27 +1022,34 @@ class PlotWindow(QWidget):
 
     def _on_pause_toggled(self, checked: bool) -> None:
         self.canvas.set_paused(checked)
+        self.pause_button.setText("Resume" if checked else "Pause")
+        self.window_combo.setEnabled(not checked)
+        if not checked:
+            self.measure_button.setChecked(False)
+        self._refresh_legend_values()
+        self._measurement()
 
     def _add_legend_button(self, name: str) -> None:
         series = self.canvas.series[name]
-        button = QPushButton(f"{name}: {_format_tick(series.last_value)}")
+        button = QPushButton(name)
         button.setObjectName("pill")
         button.setCheckable(True)
         button.setChecked(True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setIconSize(QSize(10, 10))
-        self._apply_legend_dot(button, series.color_index)
+        self._apply_legend_dot(button, series)
         button.toggled.connect(
             lambda checked, ch=name: self.canvas.set_channel_visible(ch, checked)
         )
         self._legend_layout.insertWidget(self._legend_layout.count() - 1, button)
         self._legend_buttons[name] = button
+        self.channel.addItem(name)
         self._legend_scroll.show()
 
-    def _apply_legend_dot(self, button: QPushButton, color_index: int) -> None:
+    def _apply_legend_dot(self, button: QPushButton, series: PlotSeries) -> None:
         from PyQt6.QtGui import QIcon
 
-        button.setIcon(QIcon(_color_dot_icon(self.canvas.series_color(color_index))))
+        button.setIcon(QIcon(_color_dot_icon(self.canvas.color(series))))
 
     def _refresh_legend_values(self) -> None:
         if not self.isVisible():
@@ -682,4 +1058,11 @@ class PlotWindow(QWidget):
         for name, button in self._legend_buttons.items():
             series = self.canvas.series.get(name)
             if series is not None:
-                button.setText(f"{name}: {_format_tick(series.last_value)}")
+                value = (
+                    _format_tick(series.scale.apply(series.samples[-1].raw))
+                    if series.samples
+                    else "—"
+                )
+                side = "R" if series.scale.right else "L"
+                label = f"{side} · {name}: {value} {series.scale.unit}".rstrip()
+                button.setText(label.replace("&", "&&"))

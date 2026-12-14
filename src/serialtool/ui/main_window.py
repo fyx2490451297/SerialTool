@@ -46,6 +46,7 @@ from serialtool.core.models import (
     SerialConfig,
     SerialToolError,
 )
+from serialtool.core.plot_analysis import Snapshot, write_csv
 from serialtool.core.plotter import PlotStreamParser
 from serialtool.services.journal import timestamp
 from serialtool.services.serial_service import SerialService
@@ -168,6 +169,9 @@ class MainWindow(QMainWindow):
         self._active_text_direction: str | None = None
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
+        self.plot_window.export_requested.connect(
+            lambda *args: self._spawn(self._write_csv(*args))
+        )
         self._build_ui()
         self._restore_settings()
         self._apply_theme(self._theme.name)
@@ -1066,6 +1070,10 @@ class MainWindow(QMainWindow):
         self.service.encoding = encoding
         self._plot_parser.reset(encoding, keep_frame=True)
         self._reset_decoders()
+
+    async def _write_csv(self, path: Path, basis: str, unit: str, snapshot: Snapshot) -> None:
+        await asyncio.to_thread(write_csv, path, basis, unit, snapshot)
+        self.statusBar().showMessage(f"Plot exported: {path}", 5000)
 
     def _open_plot_window(self) -> None:
         self.plot_window.show()

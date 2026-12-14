@@ -1,6 +1,7 @@
 """Run a real Qt/qasync application without a display or physical serial device."""
 
 import asyncio
+import csv
 import os
 import sys
 import tempfile
@@ -12,10 +13,14 @@ from fake_serial import FakeSerial
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QSettings, Qt, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtCore import QPoint, QPointF, QSettings, Qt, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtGui import QWheelEvent  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
+    QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QInputDialog,
     QLineEdit,
@@ -25,6 +30,7 @@ from qasync import QEventLoop  # noqa: E402
 
 from serialtool.core.commands import Command, dump_commands  # noqa: E402
 from serialtool.core.models import ConnectionState  # noqa: E402
+from serialtool.core.plot_analysis import Scale  # noqa: E402
 from serialtool.ui.main_window import MainWindow  # noqa: E402
 from serialtool.ui.theme import LOG_LEVEL_COLORS  # noqa: E402
 
@@ -215,6 +221,87 @@ def exercise_plot_window(window: MainWindow) -> None:
     window._clear_terminal()
 
 
+async def exercise_measurements(window: MainWindow, directory: Path) -> None:
+    plot = window.plot_window
+    canvas = plot.canvas
+    plot.show()
+    plot.clear()
+    stamp = "2026-12-14T12:00:00.000+08:00"
+    window._on_data("RX", b">rpm:1000,iq:1\n>iq:2\n>rpm:1100,iq:3\n", stamp)
+    plot.channel.setCurrentText("iq")
+    plot.settings_button.click()
+    dialog = plot.findChild(QDialog)
+    assert dialog is not None
+    dialog.findChild(QComboBox).setCurrentIndex(1)
+    unit, gain, offset = dialog.findChildren(QLineEdit)
+    unit.setText("A")
+    gain.setText("2")
+    offset.setText("-1")
+    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+    assert canvas.series["iq"].scale == Scale("A", 2, -1, True)
+    plot.set_scale("iq", Scale("A", 2, -1, True, "#1188cc"))
+    plot.set_scale("rpm", Scale("rpm"))
+    plot.channel.setCurrentText("iq")
+    plot.grab()
+    center = canvas.plot_rect.center()
+    wheel = QWheelEvent(
+        center,
+        center,
+        QPoint(),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+    )
+    QApplication.sendEvent(canvas, wheel)
+    assert plot.pause_button.isChecked() and canvas.view[0] > 0
+    old = canvas.view[0]
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=center.toPoint())
+    QTest.mouseMove(canvas, center.toPoint() + QPoint(30, 0))
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=center.toPoint() + QPoint(30, 0))
+    assert canvas.view[0] < old
+    plot.fit_button.click()
+    plot.measure_button.click()
+    plot.grab()
+    for edge in (canvas.plot_rect.left() + 2, canvas.plot_rect.right() - 2):
+        QTest.mouseClick(
+            canvas,
+            Qt.MouseButton.LeftButton,
+            pos=QPointF(edge, canvas.plot_rect.center().y()).toPoint(),
+        )
+    assert canvas.cursors == [0, 2]
+    assert "Δframes 2" in plot.readout.text() and "ΔY 4 A" in plot.readout.text()
+    assert "Mean 3" in plot.readout.text() and "N 3" in plot.readout.text()
+    assert list(canvas.series["iq"].points) == [(0, 1), (1, 2), (2, 3)]
+    window._on_data("RX", b">iq:4\n", stamp)
+    assert plot.snapshot()["iq"][1][-1].raw == 3
+    path = directory / "sparse.csv"
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+        plot.csv_button.click()
+    plot.pause_button.click()
+    assert not canvas.cursors and canvas.view is None
+    assert plot.snapshot()["iq"][1][-1].raw == 4
+    await asyncio.gather(*tuple(window._tasks))
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 3 and rows[1]["raw:rpm"] == ""
+    assert rows[2]["display:iq [A]"] == "5" and float(rows[2]["raw:iq"]) == 3
+    plot.mode.setCurrentIndex(plot.mode.findData("device"))
+    plot.unit.setCurrentText("ms")
+    window._on_data("RX", b">a:100:1\n>a:105:4\n>a:1:5\n", stamp)
+    plot.measure_button.click()
+    canvas.cursors = [100, 105]
+    plot._measurement()
+    assert "Δt 5 ms" in plot.readout.text()
+    canvas.cursors = [100, 106]
+    plot._measurement()
+    assert "Different segments" in plot.readout.text()
+    plot.mode.setCurrentIndex(0)
+    plot.close()
+    window._clear_terminal()
+
+
 async def exercise_commands(window: MainWindow, root: Path) -> None:
     bar = window.commands
     assert not bar.repeat.isChecked()
@@ -374,6 +461,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     await exercise_display_batch(window)
     await exercise_log_colors(window)
     exercise_plot_window(window)
+    await exercise_measurements(window, directory.parent)
     window.log_directory = directory
     assert window.port_combo.count() == 1
     window.port_combo.setCurrentIndex(window.port_combo.findData("COM3"))
@@ -402,6 +490,20 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert window.service.recording
     first_log = window._log_path
     assert first_log is not None
+    plot = window.plot_window
+    payload = b"\n>current:1\n"
+    window.service._serial.feed(payload)
+    payload_size += len(payload)
+    await wait_for_received(window, payload_size)
+    plot.pause_button.click()
+    payload = b">current:2\n"
+    window.service._serial.feed(payload)
+    payload_size += len(payload)
+    await wait_for_received(window, payload_size)
+    assert plot.canvas.series["current"].last_value == 1
+    assert ">current:2" in first_log.read_text(encoding="utf8")
+    plot.pause_button.click()
+    assert plot.canvas.series["current"].last_value == 2
 
     window.send_mode.setCurrentIndex(window.send_mode.findData("hex"))
     window.display_mode.setCurrentIndex(window.display_mode.findData("hex"))
@@ -498,7 +600,7 @@ def main() -> None:
         assert not svg_errors, "\n".join(svg_errors)
     finally:
         qInstallMessageHandler(previous_handler)
-    print("GUI smoke passed: layout, plot, commands, repeat, ports, logs, serial I/O, close.")
+    print("GUI smoke passed: layout, plot, cursors, CSV, commands, repeat, ports, logs, close.")
 
 
 if __name__ == "__main__":
