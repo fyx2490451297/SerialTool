@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 from bisect import bisect_left
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -611,6 +612,7 @@ class PlotWindow(QWidget):
         self._theme = theme or get_theme(DEFAULT_THEME)
         self._allow_close = False
         self._legend_buttons: dict[str, QPushButton] = {}
+        self._scales: dict[str, Scale] = {}
 
         self.setWindowTitle("SerialTool · Plot")
         self.resize(QSize(980, 640).boundedTo(self.screen().availableSize() - QSize(12, 44)))
@@ -910,7 +912,46 @@ class PlotWindow(QWidget):
         buttons.rejected.connect(dlg.reject)
         dlg.open()
 
+    def save_project(self, settings):
+        for name in ("mode", "unit", "wrap", "window_combo"):
+            settings.setValue("plot/" + name, getattr(self, name).currentIndex())
+        for name in ("auto_y_button", "background", "keep_history"):
+            settings.setValue("plot/" + name, getattr(self, name).isChecked())
+        settings.setValue(
+            "plot/scales", json.dumps({k: asdict(v) for k, v in self._scales.items()})
+        )
+
+    def load_project(self, settings):
+        self.clear()
+        self._scales.clear()
+        for name, default in (("mode", 0), ("unit", 0), ("wrap", 0), ("window_combo", 2)):
+            widget = getattr(self, name)
+            index = settings.value("plot/" + name, default, type=int)
+            widget.setCurrentIndex(index if 0 <= index < widget.count() else default)
+        for name in ("auto_y_button", "background", "keep_history"):
+            getattr(self, name).setChecked(
+                settings.value("plot/" + name, name != "keep_history", type=bool)
+            )
+        try:
+            saved = json.loads(settings.value("plot/scales", "{}", type=str))
+            for channel, config in saved.items():
+                scale = Scale(**config)
+                if (
+                    isinstance(scale.unit, str)
+                    and isinstance(scale.color, str)
+                    and isinstance(scale.right, bool)
+                    and math.isfinite(scale.gain)
+                    and math.isfinite(scale.offset)
+                ):
+                    self._scales[channel] = scale
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            self._scales.clear()
+
     def set_scale(self, name, scale):
+        if scale == Scale():
+            self._scales.pop(name, None)
+        else:
+            self._scales[name] = scale
         series = self.canvas.series[name]
         series.scale = scale
         self.canvas.set_auto_y(self.auto_y_button.isChecked())
@@ -1031,6 +1072,7 @@ class PlotWindow(QWidget):
 
     def _add_legend_button(self, name: str) -> None:
         series = self.canvas.series[name]
+        series.scale = self._scales.get(name, Scale())
         button = QPushButton(name)
         button.setObjectName("pill")
         button.setCheckable(True)

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,13 +28,14 @@ from serialtool.core.commands import (
     render,
 )
 from serialtool.core.models import SerialToolError
+from serialtool.ui.profiles import Profiles
 
 
 class CommandBar(QWidget):
     selected = pyqtSignal(object)
     save_requested = pyqtSignal()
 
-    def __init__(self, settings: QSettings, parent: QWidget):
+    def __init__(self, settings: Profiles, parent: QWidget):
         super().__init__(parent)
         self.settings = settings
         self.history: list[Command] = []
@@ -71,8 +72,17 @@ class CommandBar(QWidget):
         row.addStretch()
         row.addWidget(self.interval)
         row.addWidget(self.repeat)
+        self.reload()
+
+    def reload(self):
+        self.source = None
+        self.clear_history()
+        self.commands = []
+        self.library.setText("Commands")
+        self.confirm.setChecked(False)
+        self.interval.setValue(1000)
         try:
-            self.commands = load_commands(settings.value("commands", "[]", type=str))
+            self.commands = load_commands(self.settings.value("commands", "[]", type=str))
         except SerialToolError:
             self.library.setText("Invalid library")
             self.library.setToolTip("Saved commands could not be loaded. Import a valid backup.")
@@ -188,9 +198,7 @@ class CommandBar(QWidget):
             raw = dump_commands(commands)
             checked = load_commands(raw)
             self.settings.setValue("commands", raw)
-            self.settings.sync()
-            if self.settings.status() != QSettings.Status.NoError:
-                raise SerialToolError("Cannot save command settings.")
+            self.settings.check_saved()
         except SerialToolError as exc:
             QMessageBox.warning(self, "Commands", str(exc))
             return False

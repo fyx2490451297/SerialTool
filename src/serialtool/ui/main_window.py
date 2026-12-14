@@ -52,7 +52,9 @@ from serialtool.services.journal import timestamp
 from serialtool.services.serial_service import SerialService
 from serialtool.ui.command_bar import CommandBar
 from serialtool.ui.log_highlighter import LogHighlighter
+from serialtool.ui.log_inspector import LogInspector
 from serialtool.ui.plot_window import PlotWindow
+from serialtool.ui.profiles import Profiles
 from serialtool.ui.theme import (
     DEFAULT_THEME,
     Theme,
@@ -144,6 +146,7 @@ class MainWindow(QMainWindow):
         self.finished = asyncio.Event()
         self._closing = False
         self._recording_pending = False
+        self._capture_pending = False
         self._tasks: set[asyncio.Task[None]] = set()
         self._rx_bytes = 0
         self._tx_bytes = 0
@@ -152,7 +155,8 @@ class MainWindow(QMainWindow):
         data_directory = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation
         )
-        self.log_directory = Path(data_directory) / "logs"
+        self.default_log_directory = Path(data_directory) / "logs"
+        self.log_directory = self.default_log_directory
         self._log_path: Path | None = None
         self._decoders = {"RX": DisplayDecoder(), "TX": DisplayDecoder()}
         self._plot_parser = PlotStreamParser()
@@ -169,10 +173,12 @@ class MainWindow(QMainWindow):
         self._active_text_direction: str | None = None
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
-        self.plot_window.export_requested.connect(
-            lambda *args: self._spawn(self._write_csv(*args))
-        )
+        self.plot_window.export_requested.connect(lambda *args: self._spawn(self._write_csv(*args)))
+        self.profiles = Profiles(self._settings)
+        self.profiles.requested.connect(self._switch_project)
         self._build_ui()
+        self._defaults = {k: c.currentData() for k, c in self._persisted_combos().items()}
+        self._check_defaults = {k: c.isChecked() for k, c in self._persisted_checks().items()}
         self._restore_settings()
         self._apply_theme(self._theme.name)
         self.service.state_changed.connect(self._on_state_changed)
@@ -182,6 +188,7 @@ class MainWindow(QMainWindow):
         )
         self.service.error_occurred.connect(self._on_service_error)
         self.service.journal_started.connect(self._on_journal_started)
+        self.service.capture_changed.connect(self._capture_changed)
         self.service.recording_changed.connect(lambda _: self._update_recording_ui())
         self._on_state_changed(ConnectionState.DISCONNECTED)
         self._rate_timer = QTimer(self)
@@ -253,6 +260,7 @@ class MainWindow(QMainWindow):
         header.addWidget(self.theme_button)
         layout.addLayout(header)
 
+        layout.addWidget(self.profiles)
         port_group = QVBoxLayout()
         port_group.setSpacing(5)
         port_group.addWidget(make_label("Port", "fieldLabel"))
@@ -331,6 +339,7 @@ class MainWindow(QMainWindow):
         self.connect_button.clicked.connect(lambda: self._spawn(self._toggle_connection()))
         layout.addWidget(self.connect_button)
         self._connection_controls = [
+            self.profiles,
             self.port_combo,
             self.baud_combo,
             self.data_bits,
@@ -357,9 +366,15 @@ class MainWindow(QMainWindow):
             "Off by default; can be toggled while connected, old data is not backfilled"
         )
         self.recording_checkbox.toggled.connect(self._request_recording)
-        layout.addWidget(self.recording_checkbox)
+        self.raw_checkbox = QCheckBox("Raw capture")
+        self.raw_checkbox.setToolTip("Store exact RX/TX bytes in a separate SQLite file")
+        self.raw_checkbox.toggled.connect(self._request_capture)
+        options = QHBoxLayout()
+        options.addWidget(self.recording_checkbox)
+        options.addWidget(self.raw_checkbox)
+        layout.addLayout(options)
 
-        hint = make_label("Timestamped TX/RX saved as TXT per start.", "muted")
+        hint = make_label("TXT log and lossless SQLite capture.", "muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -371,6 +386,9 @@ class MainWindow(QMainWindow):
         self.log_label = ElidedLabel("No log file yet")
         self.log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         log_card_layout.addWidget(self.log_label)
+        self.capture_label = ElidedLabel("")
+        self.capture_label.hide()
+        log_card_layout.addWidget(self.capture_label)
 
         dir_row = QHBoxLayout()
         dir_row.setSpacing(6)
@@ -406,6 +424,9 @@ class MainWindow(QMainWindow):
         top.addWidget(self.sidebar_button)
         self.monitor_title = make_label("Serial monitor", "section")
         top.addWidget(self.monitor_title)
+        self.find_button = QPushButton("Find")
+        self.find_button.setToolTip("Search and filter monitor lines (Ctrl+F)")
+        top.addWidget(self.find_button)
         top.addStretch()
         self.rx_label = make_label("RX  0 B", "metric")
         self.tx_label = make_label("TX  0 B", "metric")
@@ -492,8 +513,15 @@ class MainWindow(QMainWindow):
             "No device? Check the driver, USB cable and Device Manager, then refresh."
         )
         layout.addWidget(self.terminal, 1)
+        self.inspector = LogInspector(self)
+        self.find_button.clicked.connect(self._find_logs)
+        for key, callback in (("Ctrl+F", self._find_logs), ("Ctrl+B", self._bookmark_line)):
+            action = QAction(self)
+            action.setShortcut(QKeySequence(key))
+            action.triggered.connect(callback)
+            self.addAction(action)
 
-        self.commands = CommandBar(self._settings, self)
+        self.commands = CommandBar(self.profiles, self)
         self.commands.selected.connect(self._load_command)
         self.commands.save_requested.connect(lambda: self.commands.save(self._draft()))
         self.commands.repeat.clicked.connect(self._toggle_repeat)
@@ -583,6 +611,8 @@ class MainWindow(QMainWindow):
         self.clear_button.setIcon(load_tinted_icon("clear.svg", icon_color, 14))
         self.export_button.setIcon(load_tinted_icon("export.svg", icon_color, 14))
         self.plot_window.apply_theme(self._theme)
+        self.inspector.model.theme = self._theme
+        self.inspector.list.viewport().update()
         self._folder_icon_label.setPixmap(
             load_tinted_icon("folder.svg", self._theme.muted_icon_color, 14).pixmap(14, 14)
         )
@@ -716,7 +746,10 @@ class MainWindow(QMainWindow):
             config = self._config()
             self._save_settings()
             await self.service.connect(
-                config, self.log_directory, record_logs=self.recording_checkbox.isChecked()
+                config,
+                self.log_directory,
+                record_logs=self.recording_checkbox.isChecked(),
+                capture_raw=self.raw_checkbox.isChecked(),
             )
 
     def _update_badge_style(self, state: str) -> None:
@@ -1090,14 +1123,28 @@ class MainWindow(QMainWindow):
     def _pause_changed(self, paused: bool) -> None:
         self._reset_decoders()
         if paused:
-            suffix = "logging continues" if self.service.recording else "logging is off"
+            suffix = (
+                "recording continues"
+                if self.service.recording or self.service.capturing
+                else "recording is off"
+            )
             self._append_system(f"Display paused, {suffix}")
         else:
             self._append_system("Display resumed")
 
+    def _find_logs(self):
+        self._flush_display()
+        self.inspector.open_search()
+
+    def _bookmark_line(self):
+        self._flush_display()
+        self.inspector.toggle_block(self.terminal.textCursor().block())
+        self.statusBar().showMessage("Bookmark toggled · Ctrl+F to view", 2500)
+
     def _clear_terminal(self) -> None:
         self._flush_display()
         self.terminal.clear()
+        self.inspector.refresh()
         self._reset_decoders()
 
     def _on_journal_started(self, path: str) -> None:
@@ -1105,6 +1152,30 @@ class MainWindow(QMainWindow):
         self.log_label.setText(self._log_path.name)
         self.log_label.setToolTip(path)
         self._append_system(f"Log: {path}")
+
+    def _capture_changed(self, active: bool) -> None:
+        if active:
+            path = self.service.capture_path
+            self.capture_label.setText(path.name)
+            self.capture_label.setToolTip(str(path))
+            self.capture_label.show()
+            self._append_system(f"Raw capture: {path}")
+        self._update_recording_ui()
+
+    def _request_capture(self, enabled: bool) -> None:
+        if self.service.state == ConnectionState.CONNECTED:
+            self._capture_pending = True
+            self._spawn(self._set_capture(enabled))
+        self._update_recording_ui()
+
+    async def _set_capture(self, enabled: bool) -> None:
+        try:
+            await self.service.set_capture(enabled, self.log_directory)
+        finally:
+            with QSignalBlocker(self.raw_checkbox):
+                self.raw_checkbox.setChecked(self.service.capturing)
+            self._capture_pending = False
+            self._update_recording_ui()
 
     def _request_recording(self, enabled: bool) -> None:
         if self.service.state == ConnectionState.CONNECTED:
@@ -1128,14 +1199,23 @@ class MainWindow(QMainWindow):
             self.service.state in (ConnectionState.DISCONNECTED, ConnectionState.CONNECTED)
             and not self._closing
             and not self._recording_pending
+            and not self._capture_pending
         )
         self.recording_checkbox.setEnabled(ready)
-        self.choose_directory_button.setEnabled(ready and not self.service.recording)
-        if self._recording_pending:
+        self.raw_checkbox.setEnabled(ready)
+        self.choose_directory_button.setEnabled(
+            ready and not self.service.recording and not self.service.capturing
+        )
+        if self._recording_pending or self._capture_pending:
             text, bg, fg = "● Switching...", self._theme.rec_ready_bg, self._theme.rec_ready_fg
-        elif self.service.recording:
-            text, bg, fg = "● Recording", self._theme.rec_on_bg, self._theme.rec_on_fg
-        elif self.recording_checkbox.isChecked():
+        elif self.service.recording or self.service.capturing:
+            kinds = [
+                name
+                for name, on in (("TXT", self.service.recording), ("RAW", self.service.capturing))
+                if on
+            ]
+            text, bg, fg = "● " + " + ".join(kinds), self._theme.rec_on_bg, self._theme.rec_on_fg
+        elif self.recording_checkbox.isChecked() or self.raw_checkbox.isChecked():
             text, bg, fg = "● Ready", self._theme.rec_ready_bg, self._theme.rec_ready_fg
         else:
             text, bg, fg = "● Off", self._theme.rec_off_bg, self._theme.rec_off_fg
@@ -1179,12 +1259,56 @@ class MainWindow(QMainWindow):
 
         self._wide_sidebar = settings.value("sidebar", True, type=bool)
         self._fit_layout()
+        self._restore_project()
+
+    def _switch_project(self, key: str) -> None:
+        old = self.profiles.current
+        if key == old:
+            return
+        if self.service.state != ConnectionState.DISCONNECTED or self._closing:
+            self.profiles.select(old)
+            return
+        try:
+            self._save_settings()
+        except SerialToolError as exc:
+            self.profiles.select(old)
+            self._report_error(str(exc))
+            return
+        self._stop_repeat()
+        self.profiles.select(key)
+        self.recording_checkbox.setChecked(False)
+        self.raw_checkbox.setChecked(False)
+        self.commands.reload()
+        self.send_editor.clear()
+        self.pause.setChecked(False)
+        self._clear_terminal()
+        self.inspector.clear_filters()
+        self._rx_bytes = self._tx_bytes = self._last_rx = 0
+        self._update_counters()
+        self._update_rate()
+        self._log_path = None
+        self.log_label.setText("No log file yet")
+        self.log_label.setToolTip("")
+        self.capture_label.hide()
+        self.capture_label.setText("")
+        self.capture_label.setToolTip("")
+        self._plot_parser.reset()
+        self._restore_project()
+        self._ports = None
+        self._spawn(self._refresh_ports())
+        self._update_recording_ui()
+
+    def _restore_project(self):
+        settings = self.profiles
+        self.plot_window.load_project(settings)
+        self.port_combo.clear()
         port = settings.value("port", "", type=str)
         if port and "://" not in port:
             self.port_combo.addItem(f"{port} — last used", port)
+            self.port_combo.setCurrentIndex(0)
         self.baud_combo.setCurrentText(settings.value("baudrate", "115200", type=str))
         for key, combo in self._persisted_combos().items():
-            stored = settings.value(key, combo.currentData(), type=str)
+            stored = settings.value(key, self._defaults[key], type=str)
             index = combo.findData(stored)
             if index >= 0:
                 combo.setCurrentIndex(index)
@@ -1192,12 +1316,12 @@ class MainWindow(QMainWindow):
         if encoding in ENCODINGS:
             self.encoding_combo.setCurrentText(encoding)
         self.log_directory = Path(
-            settings.value("log_directory", str(self.log_directory), type=str)
+            settings.value("log_directory", str(self.default_log_directory), type=str)
         )
         self.directory_label.setText(str(self.log_directory))
         self.directory_label.setToolTip(str(self.log_directory))
         for key, checkbox in self._persisted_checks().items():
-            checkbox.setChecked(settings.value(key, checkbox.isChecked(), type=bool))
+            checkbox.setChecked(settings.value(key, self._check_defaults[key], type=bool))
 
     def _persisted_combos(self) -> dict[str, QComboBox]:
         return {
@@ -1223,6 +1347,8 @@ class MainWindow(QMainWindow):
         settings.setValue("theme", self._theme.name)
         settings.setValue("geometry", self.saveGeometry())
         settings.setValue("sidebar", self._wide_sidebar)
+        settings = self.profiles
+        self.plot_window.save_project(settings)
         settings.setValue("port", self._selected_port())
         settings.setValue("baudrate", self.baud_combo.currentText())
         settings.setValue("encoding", self.encoding_combo.currentText())
@@ -1231,11 +1357,7 @@ class MainWindow(QMainWindow):
             settings.setValue(key, combo.currentData())
         for key, checkbox in self._persisted_checks().items():
             settings.setValue(key, checkbox.isChecked())
-        settings.sync()
-        if settings.status() != QSettings.Status.NoError:
-            raise SerialToolError(
-                "Cannot save app settings; check the current user's config storage permissions."
-            )
+        settings.check_saved()
 
     def closeEvent(self, event) -> None:
         if self.finished.is_set():
@@ -1247,6 +1369,7 @@ class MainWindow(QMainWindow):
             self._rate_timer.stop()
             self._scan_timer.stop()
             self._stop_repeat()
+            self.inspector.close()
             self.plot_window.force_close()
             self.centralWidget().setEnabled(False)
             task = asyncio.create_task(self._finish_close())

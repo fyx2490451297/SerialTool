@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import os
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -402,6 +403,98 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     window._load_command(Command("", "", "", "text", "none", False))
 
 
+def exercise_inspector(window):
+    window._clear_terminal()
+    stamp = "2026-12-14T10:15:30.100+08:00"
+    window._on_data("RX", b"[INFO] Start\n[ERROR] Temp 42\n[WARN] Temp 43\n", stamp)
+    window._on_data("TX", b"GET TEMP\n", stamp)
+    window._append_system("Test")
+    original = window.terminal.toPlainText()
+    window.find_button.click()
+    search = window.inspector
+    assert search.model.rowCount() == 5 and "Errors (all): 1" in search.status.text()
+    search.query.setText("temp")
+    search.refresh()
+    assert search.model.rowCount() == 3
+    search.case.setChecked(True)
+    assert search.model.rowCount() == 0
+    search.case.setChecked(False)
+    search.regex.setChecked(True)
+    search.query.setText("[")
+    search.refresh()
+    assert "Invalid regex" in search.status.text()
+    search.query.setText(r"Temp \d+")
+    search.refresh()
+    assert search.model.rowCount() == 2
+    search.step(1)
+    assert "42" in window.terminal.textCursor().selectedText()
+    search.step(-1)
+    assert "43" in window.terminal.textCursor().selectedText()
+    search.mark.click()
+    search.marked.setChecked(True)
+    assert search.model.rowCount() == 1
+    search.level.setCurrentText("ERROR")
+    assert search.model.rowCount() == 0
+    search.clear_filters()
+    search.direction.setCurrentText("TX")
+    assert search.model.rowCount() == 1
+    search.clear_filters()
+    search.marked.setChecked(True)
+    assert search.model.rowCount() == 1
+    search.mark.click()
+    assert search.model.rowCount() == 0
+    assert window.terminal.toPlainText() == original
+    search.close()
+    search.clear_filters()
+    window._clear_terminal()
+
+
+async def exercise_profiles(window, root):
+    profiles = window.profiles
+    assert profiles.current == ""
+    window.baud_combo.setCurrentText("921600")
+    window.encoding_combo.setCurrentText("gb18030")
+    window.log_directory = root / "motor"
+    window.port_combo.setCurrentIndex(window.port_combo.findData("COM3"))
+    cmd = Command("Status", "Motor", "STATUS", "text", "crlf", True)
+    assert window.commands._store([cmd])
+    plot = window.plot_window
+    plot.window_combo.setCurrentIndex(3)
+    window._on_data("RX", b">Iq:4\n", "2026-12-14T01:00:00.000+08:00")
+    plot.set_scale("Iq", Scale("A", 0.01, 0, True, "#008888"))
+    window.recording_checkbox.setChecked(True)
+    window.raw_checkbox.setChecked(True)
+    window.send_editor.setPlainText("not sent")
+    with patch.object(QInputDialog, "getText", return_value=("Power", True)):
+        profiles.create()
+    await asyncio.gather(*tuple(window._tasks))
+    assert profiles.current and profiles.combo.currentText() == "Power"
+    assert window.service._serial is None and not window.commands.commands
+    assert not window.recording_checkbox.isChecked() and not window.raw_checkbox.isChecked()
+    assert not window.commands.repeat.isChecked() and not window.send_editor.toPlainText()
+    assert not plot.canvas.series and plot.window_combo.currentData() == 500
+    assert window.baud_combo.currentText() == "115200"
+    assert window.encoding_combo.currentText() == "utf-8"
+    window.baud_combo.setCurrentText("460800")
+    window.log_directory = root / "power"
+    profiles.requested.emit("")
+    await asyncio.gather(*tuple(window._tasks))
+    assert window.baud_combo.currentText() == "921600"
+    assert window.encoding_combo.currentText() == "gb18030"
+    assert window.log_directory == root / "motor"
+    assert window.commands.commands == [cmd]
+    assert window._selected_port() == "COM3"
+    assert plot.window_combo.currentData() == 1000
+    window._on_data("RX", b">Iq:5\n", "2026-12-14T01:00:00.000+08:00")
+    assert plot.canvas.series["Iq"].scale == Scale("A", 0.01, 0, True, "#008888")
+    assert not window.service.capturing and not window.service.recording
+    assert not (root / "motor").exists()
+    window.encoding_combo.setCurrentText("utf-8")
+    window.commands._store([])
+    window._clear_terminal()
+    plot.clear()
+
+
 async def exercise(window: MainWindow, directory: Path) -> None:
     window.show()
     await asyncio.sleep(0.1)
@@ -457,6 +550,8 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.grab()
     window.port_combo.showPopup()
     window.port_combo.hidePopup()
+    await exercise_profiles(window, directory.parent)
+    exercise_inspector(window)
     exercise_stream_display(window)
     await exercise_display_batch(window)
     await exercise_log_colors(window)
@@ -485,6 +580,11 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert not window.recording_checkbox.isChecked()
     assert window._log_path is None
     assert not await asyncio.to_thread(directory.exists)
+    assert not window.profiles.isEnabled()
+    window.raw_checkbox.setChecked(True)
+    await asyncio.gather(*tuple(window._tasks))
+    assert window.service.capturing and not window.service.recording
+    capture = window.service.capture_path
     window.recording_checkbox.setChecked(True)
     await asyncio.gather(*tuple(window._tasks))
     assert window.service.recording
@@ -531,6 +631,16 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     await wait_for_received(window, payload_size + 6)
     window._flush_display()
     assert window.terminal.toPlainText() == before
+    window.raw_checkbox.setChecked(False)
+    await asyncio.gather(*tuple(window._tasks))
+    assert not window.service.capturing and window.service.recording
+    db = sqlite3.connect(capture)
+    try:
+        chunks = list(db.execute("SELECT direction,payload FROM chunks ORDER BY id"))
+        assert ("TX", b"\x12\x34") in chunks
+        assert b"".join(b for d, b in chunks if d == "RX").endswith(b"\x00\xa0\xff\x55\x12\x34")
+    finally:
+        db.close()
     window._clear_terminal()
     window.send_editor.setPlainText("AB CD")
     window._spawn(window._send())
@@ -557,8 +667,25 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     assert restored.commands.commands[0].name == "Ping"
     assert not restored.commands.history and not restored.commands.repeat.isChecked()
     assert restored.service._serial is None
+    restored.profiles.combo.activated.emit(restored.profiles.combo.findText("Power"))
+    assert restored.baud_combo.currentText() == "460800"
+    assert not restored.commands.commands
+    restored.raw_checkbox.setChecked(True)
+    restored.recording_checkbox.setChecked(True)
     restored.close()
     await restored.finished.wait()
+    reopened = MainWindow(window._settings)
+    assert reopened.profiles.combo.currentText() == "Power"
+    assert reopened.baud_combo.currentText() == "460800"
+    assert not reopened.raw_checkbox.isChecked() and not reopened.recording_checkbox.isChecked()
+    assert not reopened.commands.repeat.isChecked() and not reopened.service.capturing
+    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+        reopened.profiles.remove_project()
+    assert reopened.profiles.combo.count() == 1 and reopened.profiles.current == ""
+    assert reopened.commands.commands[0].name == "Ping"
+    reopened.show()
+    reopened.close()
+    await reopened.finished.wait()
 
 
 async def run_smoke(window: MainWindow, directory: Path) -> None:
@@ -600,7 +727,7 @@ def main() -> None:
         assert not svg_errors, "\n".join(svg_errors)
     finally:
         qInstallMessageHandler(previous_handler)
-    print("GUI smoke passed: layout, plot, cursors, CSV, commands, repeat, ports, logs, close.")
+    print("GUI smoke passed: profiles, log search, raw capture, plot, commands, serial I/O, close.")
 
 
 if __name__ == "__main__":

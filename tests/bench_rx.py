@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import os
+import sqlite3
 import tempfile
 import time
 from itertools import product
@@ -48,7 +49,7 @@ class Burst:
         pass
 
 
-async def measure(root, data, mode, log, plot, baud=0):
+async def measure(root, data, mode, log, plot, baud=0, *, raw=False):
     window = MainWindow(QSettings(str(root / "bench.ini"), QSettings.Format.IniFormat))
     window.display_mode.setCurrentIndex(window.display_mode.findData(mode))
     window.show()
@@ -83,7 +84,9 @@ async def measure(root, data, mode, log, plot, baud=0):
     timer.start(10)
     try:
         with patch("serial.Serial", return_value=Burst(data, baud)):
-            await window.service.connect(SerialConfig("SIM", baud or 115200), root, record_logs=log)
+            await window.service.connect(
+                SerialConfig("SIM", baud or 115200), root, record_logs=log, capture_raw=raw
+            )
             await asyncio.wait_for(done.wait(), timeout=60 + len(data) * 10 / (baud or 115200))
             await window.service.disconnect()
         await asyncio.sleep(0.04)
@@ -93,6 +96,14 @@ async def measure(root, data, mode, log, plot, baud=0):
         cpu_ms = (time.process_time() - cpu) * 1000
         delta = (process.memory_info().rss - rss) / 1048576
         assert received == data
+        if raw:
+            db = sqlite3.connect(window.service.capture_path)
+            try:
+                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                rows = db.execute("SELECT payload FROM chunks WHERE direction='RX' ORDER BY id")
+                assert b"".join(row[0] for row in rows) == data
+            finally:
+                db.close()
         if log:
             lines = window._log_path.read_text(encoding="utf-8").splitlines()
             assert [s.split("] RX  ", 1)[1] for s in lines if "] RX  " in s] == (
@@ -109,22 +120,23 @@ async def measure(root, data, mode, log, plot, baud=0):
         await window.finished.wait()
 
 
-async def main(root, frames, paced):
+async def main(root, frames, paced, raw):
     data = b"".join(f">seq:{i:08},rpm:1000,iq:1.5\n".encode() for i in range(frames))
     print("baud,mode,log,plot,input_B,rx_B,elapsed_ms,cpu_ms,rss_delta_MiB,max_tick_ms")
     with patch("serial.tools.list_ports.comports", return_value=[]):
         if paced:
             for baud in (115200, 460800, 921600, 2000000, 3000000):
-                await measure(root, data, "text", True, True, baud)
+                await measure(root, data, "text", True, True, baud, raw=raw)
             return
         for args in product(("text", "hex"), (False, True), (False, True)):
-            await measure(root, data, *args)
+            await measure(root, data, *args, raw=raw)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--frames", type=int, default=2000)
     cli.add_argument("--paced", action="store_true")
+    cli.add_argument("--raw", action="store_true", help="Capture and verify SQLite bytes")
     options = cli.parse_args()
     if options.frames <= 0:
         cli.error("--frames must be positive")
@@ -134,4 +146,4 @@ if __name__ == "__main__":
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
     with loop, tempfile.TemporaryDirectory() as folder:
-        loop.run_until_complete(main(Path(folder), options.frames, options.paced))
+        loop.run_until_complete(main(Path(folder), options.frames, options.paced, options.raw))

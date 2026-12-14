@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import serial
@@ -6,6 +7,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from serial.tools import list_ports
 
 from serialtool.core.models import ConnectionState, SerialConfig, SerialToolError
+from serialtool.services.capture import RawCapture
 from serialtool.services.journal import SessionJournal, timestamp
 
 
@@ -15,6 +17,7 @@ class SerialService(QObject):
     rx_backlog = pyqtSignal(int)
     error_occurred = pyqtSignal(str)
     journal_started = pyqtSignal(str)
+    capture_changed = pyqtSignal(bool)
     recording_changed = pyqtSignal(bool)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -24,6 +27,8 @@ class SerialService(QObject):
         self.recording = False
         self._config: SerialConfig | None = None
         self._serial: serial.SerialBase | None = None
+        self._capture: RawCapture | None = None
+        self.capture_path: Path | None = None
         self._journal = SessionJournal()
         self._reader: asyncio.Task[None] | None = None
         self._recovery: asyncio.Task[None] | None = None
@@ -53,7 +58,12 @@ class SerialService(QObject):
         self.state_changed.emit(state.value)
 
     async def connect(
-        self, config: SerialConfig, log_directory: Path, *, record_logs: bool = False
+        self,
+        config: SerialConfig,
+        log_directory: Path,
+        *,
+        record_logs: bool = False,
+        capture_raw: bool = False,
     ) -> None:
         config.validate()
         async with self._lifecycle:
@@ -76,6 +86,8 @@ class SerialService(QObject):
                 self._config = config
                 if record_logs:
                     await self._start_recording(log_directory)
+                if capture_raw:
+                    await self._change_capture(True, log_directory)
             except (OSError, ValueError, SerialToolError) as exc:
                 await self._close_resources()
                 self._set_state(ConnectionState.DISCONNECTED)
@@ -126,8 +138,42 @@ class SerialService(QObject):
                 if was_recording:
                     self.recording_changed.emit(False)
 
+    @property
+    def capturing(self) -> bool:
+        return self._capture is not None
+
+    async def set_capture(self, enabled: bool, directory: Path) -> None:
+        async with self._lifecycle:
+            if self.state != ConnectionState.CONNECTED or self._stop.is_set():
+                raise SerialToolError("Connect to a port before toggling raw capture.")
+            await self._change_capture(enabled, directory)
+
+    async def _change_capture(self, enabled: bool, directory: Path | None = None) -> None:
+        async with self._recording_lock:
+            if self.capturing == enabled:
+                return
+            try:
+                if enabled:
+                    if self._config is None or directory is None:
+                        raise SerialToolError("Missing capture configuration.")
+                    self._capture = await asyncio.to_thread(RawCapture, directory, self._config)
+                    self.capture_path = self._capture.path
+                else:
+                    capture, self._capture = self._capture, None
+                    if capture is not None:
+                        await asyncio.to_thread(capture.close)
+            except (sqlite3.Error, OSError) as exc:
+                raise SerialToolError(f"Raw capture failed: {exc}") from exc
+            finally:
+                self.capture_changed.emit(self.capturing)
+
     async def _record_data(self, direction: str, data: bytes, recorded_at: str) -> None:
         async with self._recording_lock:
+            if self._capture is not None:
+                try:
+                    await asyncio.to_thread(self._capture.write, direction, data, recorded_at)
+                except (OSError, sqlite3.Error) as exc:
+                    raise SerialToolError(f"Raw capture write failed: {exc}") from exc
             if self.recording:
                 await self._journal.record(direction, data, self.encoding, recorded_at)
 
@@ -139,6 +185,10 @@ class SerialService(QObject):
                 await asyncio.to_thread(connection.close)
             except OSError as exc:
                 self.error_occurred.emit(f"Failed to close port: {exc}")
+        try:
+            await self._change_capture(False)
+        except SerialToolError as exc:
+            self.error_occurred.emit(str(exc))
         try:
             await self._stop_recording()
         except SerialToolError as exc:
