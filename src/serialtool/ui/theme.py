@@ -148,6 +148,10 @@ QMainWindow {{ background: {bg_monitor}; }}
 QFrame#sidebar {{
     background: {bg_sidebar}; border: none; border-right: 1px solid {border_subtle};
 }}
+QFrame#commandPanel {{
+    background: {bg_sidebar}; border: none; border-left: 1px solid {border_subtle};
+}}
+QFrame#commandPanel QScrollArea, QWidget#commandList {{ background: {bg_sidebar}; border: none; }}
 QFrame#monitor {{ background: {bg_monitor}; border: none; }}
 QFrame#divider {{ background: {border_subtle}; border: none; max-height: 1px; min-height: 1px; }}
 QFrame#vdivider {{ background: {border_subtle}; border: none; max-width: 1px; min-width: 1px; }}

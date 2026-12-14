@@ -7,6 +7,11 @@ src/serialtool/
     app.py                        应用入口、Qt/asyncio 事件循环
     core/
         models.py                 配置模型、状态、业务异常
+        commands.py               命令模型、参数和 JSON 校验
+        binary.py                 二进制组帧与校验
+        plotter.py                文本波形协议
+        plot_axis.py              横坐标与分段
+        plot_analysis.py          测量、换算和导出
         codec.py                  严格发送编码、增量接收解码
         log_levels.py             日志头等级识别与别名归一化
     services/
@@ -14,11 +19,20 @@ src/serialtool/
         capture.py                原始收发块和 SQLite 元数据
         journal.py                带时间戳的 TXT 会话日志、串行化文件操作
     ui/
-        main_window.py            界面布局、交互、显示、偏好保存
+        main_window.py            组装界面、连接状态同步、接收分发与偏好保存
+        widgets.py                通用控件和省略文本标签
+        terminal.py               增量解码、方向与时间戳、合并刷新和历史截断
+        command_bar.py            发送历史、定时发送控件和面板入口
+        command_panel.py          命令卡片、搜索、项目命令库和导入导出
+        command_dialog.py         编辑指令与运行时参数输入
+        transmission.py           手动、快捷和定时发送的状态、校验与调度
+        plot_window.py            波形工具栏、配置和图例
+        plot_canvas.py            通道样本、视口交互和绘制
+        protocol_window.py        二进制协议配置、试算和实时统计
         profiles.py               项目选择与配置键隔离
         log_inspector.py          实时筛选、书签和定位
         log_highlighter.py        逻辑行等级着色，支持跨块更新
-        theme.py                  集中式 Qt 深色主题
+        theme.py                  集中式 Qt 浅色和深色主题
         assets/                   随安装包分发的 SVG 控件图标
 tests/
     test_codec.py                 编码、HEX、配置边界
@@ -83,10 +97,10 @@ TX/RX 的日志行顺序是主机提交记录的顺序；并发全双工读写�
 - PlotStreamParser 给每个有效绘图行分配共享帧号，PlotAxis 负责统一坐标、回绕与段号。Host 使用完成该行的读取块在写日志前记录的主机时间。设备时间回退后使用偏移拼接横轴，分段点不连线。每个通道按完整样本淘汰数据。
 - 默认隐藏图窗时仍解析接收数据。停用后台采集后，隐藏期间的首个数据块会清除未完成的绘图行，恢复时另起一段。详细行为见 [使用说明](../README.md) 与 [模拟测试](v1.1-benchmark.md)。
 
-## v1.2 命令与会话
+## 命令与会话
 
-- `core/commands.py` 负责指令模型、JSON 校验及参数替换。`ui/command_bar.py` 管理分组、设置、参数输入和本次运行的历史。加载与导入均不调用串口服务。
-- 主窗口在发起操作时固定编码后的字节。定时任务使用单次 Qt 定时器，成功写入后才重新计时。停止时清除任务标识，旧任务即使随后完成也不能重新启动定时器。停止不会取消已进入底层的写操作。
+- `CommandPanel` 通过不同信号区分直接发送和载入编辑器。分组、搜索、保存、导入和项目切换不会发送。编辑器使用非阻塞的 `open()`，在持久化成功后关闭。原有 JSON 结构和项目设置键保持不变。
+- `Transmission` 在参数输入前记录会话编号，在确认后及写入前检查会话。成功发送才更新历史。直接发送使用独立的命令对象，不改写发送框。定时任务使用单次 Qt 定时器，成功写入后才重新计时。停止时清除任务标识，旧任务即使随后完成也不能重新启动定时器。停止不会取消已进入底层的写操作。
 - 串口枚举在线程中执行，扫描不重叠。列表更新按端口名保留选择，不替换活动串口对象。连接时长用单调时钟计算。
 - Qt 保存窗口几何信息。启动或切换屏幕时检查可用区域。宽度低于 936 个逻辑像素时切换到单面板布局，宽屏侧栏偏好独立保存。
 
