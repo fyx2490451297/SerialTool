@@ -1,4 +1,4 @@
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSignalBlocker, QSize, Qt
 from PyQt6.QtGui import (
     QIntValidator,
 )
@@ -214,3 +214,21 @@ class ConnectionPanel(QFrame):
         )
         config.validate()
         return config
+
+    def show_ports(self, ports):
+        current = self._selected_port()
+        with QSignalBlocker(self.port_combo):
+            self.port_combo.clear()
+            for device, description in ports:
+                label = f"{device} — {description}"
+                self.port_combo.addItem(label, device)
+                self.port_combo.setItemData(
+                    self.port_combo.count() - 1, label, Qt.ItemDataRole.ToolTipRole
+                )
+            if current:
+                index = self.port_combo.findData(current)
+                if index < 0:
+                    self.port_combo.addItem(f"{current} — not detected", current)
+                    index = self.port_combo.count() - 1
+                self.port_combo.setCurrentIndex(index)
+        self._port_info()

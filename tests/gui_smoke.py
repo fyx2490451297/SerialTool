@@ -393,7 +393,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert window.monitor.send_editor.toPlainText() == "A0 FE"
     assert bar.confirm.isChecked() and len(port.transmitted) == 4
 
-    window.tx._load_command(Command("read", "G", "GET", "text", "lf", False))
+    window.sender._load_command(Command("read", "G", "GET", "text", "lf", False))
     bar.interval.setValue(50)
     twice = asyncio.Event()
 
@@ -409,13 +409,13 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
         await asyncio.wait_for(twice.wait(), 3)
         window.service.data_received.disconnect(sent)
         assert port.transmitted == b"\xa0\xfe\r\nGET\nGET\n"
-        assert not window.tx._repeat_timer.isActive()
+        assert not window.tx.timer.isActive()
         assert not bar.repeat.isChecked() and len(bar.history) == 2
         bar.repeat.click()
         await asyncio.gather(*tuple(window._tasks))
-        assert window.tx._repeat_timer.isActive()
+        assert window.tx.timer.isActive()
         await window._toggle_connection()
-        assert not window.tx._repeat_timer.isActive() and not bar.repeat.isChecked()
+        assert not window.tx.timer.isActive() and not bar.repeat.isChecked()
         await window._toggle_connection()
         assert not window.service._serial.transmitted
         assert not bar.repeat.isChecked()
@@ -427,7 +427,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
             await asyncio.gather(*tuple(window._tasks))
             await window.service.shutdown()
             assert report.called
-        assert not bar.repeat.isChecked() and not window.tx._repeat_timer.isActive()
+        assert not bar.repeat.isChecked() and not window.tx.timer.isActive()
     await window._toggle_connection()
     assert not window.service._serial.transmitted
 
@@ -452,7 +452,7 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert panel._store([cmd])
     bar.library.click()
     await window._toggle_connection()
-    window.tx._load_command(Command("", "", "", "text", "none", False))
+    window.sender._load_command(Command("", "", "", "text", "none", False))
 
 
 def exercise_inspector(window):

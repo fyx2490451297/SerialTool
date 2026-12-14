@@ -28,6 +28,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from serialtool.controllers.connection import ConnectionController
+from serialtool.controllers.transmission import TransmissionController
 from serialtool.core.models import (
     ENCODINGS,
     ConnectionState,
@@ -36,7 +38,7 @@ from serialtool.core.models import (
 from serialtool.core.plot.analysis import Snapshot, write_csv
 from serialtool.core.plot.parser import PlotStreamParser
 from serialtool.services.serial_service import SerialService
-from serialtool.ui.commands.binding import Transmission
+from serialtool.ui.commands.binding import SendBinding
 from serialtool.ui.commands.panel import CommandPanel
 from serialtool.ui.common.theme import (
     DEFAULT_THEME,
@@ -66,8 +68,6 @@ class MainWindow(QMainWindow):
         self._watch_screen = False
         self._narrow_sidebar = False
         self._wide_sidebar = True
-        self._scanning = False
-        self._ports = None
         self._connected_at = None
         self._theme: Theme = get_theme(DEFAULT_THEME)
         self.finished = asyncio.Event()
@@ -162,7 +162,17 @@ class MainWindow(QMainWindow):
         self.command_panel.close_requested.connect(
             lambda: self.monitor.commands.library.setChecked(False)
         )
-        self.tx = Transmission(self)
+        self.ports = ConnectionController(self.service)
+        self.tx = TransmissionController(self.service, self._spawn)
+        self.stop_repeat = QPushButton("Stop repeat · Esc")
+        self.sender = SendBinding(
+            self.tx,
+            self.monitor,
+            self.command_panel,
+            self.stop_repeat,
+            self.connection._selected_port,
+            lambda msg: self._report_error(msg),
+        )
         self.setCentralWidget(root)
         self.statusBar().setSizeGripEnabled(True)
         self.duration = make_label("", "muted")
@@ -173,13 +183,12 @@ class MainWindow(QMainWindow):
 
         shortcut = QAction("Send", self)
         shortcut.setShortcut(QKeySequence("Ctrl+Return"))
-        shortcut.triggered.connect(self.tx.request_editor)
+        shortcut.triggered.connect(self.sender.request_editor)
         self.addAction(shortcut)
         stop = QAction("Stop repeat", self)
         stop.setShortcut(QKeySequence("Esc"))
         stop.triggered.connect(self.tx.stop_repeat)
         self.addAction(stop)
-        self.stop_repeat = QPushButton("Stop repeat · Esc")
         self.stop_repeat.setObjectName("danger")
         self.stop_repeat.clicked.connect(self.tx.stop_repeat)
         self.statusBar().addPermanentWidget(self.stop_repeat)
@@ -315,34 +324,18 @@ class MainWindow(QMainWindow):
             self._report_error(f"Internal error: {error}")
 
     async def _refresh_ports(self, auto: bool = False) -> None:
-        if self._scanning or self._closing or self.connection.port_combo.view().isVisible():
+        if self.ports.scanning or self._closing or self.connection.port_combo.view().isVisible():
             return
-        self._scanning = True
         if not auto:
             self.connection.refresh_button.setEnabled(False)
         try:
-            ports = await self.service.available_ports()
+            ports = await self.ports.scan(auto)
             if self._closing or self.connection.port_combo.view().isVisible():
                 return
-            if auto and ports == self._ports:
+            if ports is None:
                 return
-            self._ports = ports
-            current = self.connection._selected_port()
-            with QSignalBlocker(self.connection.port_combo):
-                self.connection.port_combo.clear()
-                for device, description in ports:
-                    label = f"{device} — {description}"
-                    self.connection.port_combo.addItem(label, device)
-                    self.connection.port_combo.setItemData(
-                        self.connection.port_combo.count() - 1, label, Qt.ItemDataRole.ToolTipRole
-                    )
-                if current:
-                    index = self.connection.port_combo.findData(current)
-                    if index < 0:
-                        self.connection.port_combo.addItem(f"{current} — not detected", current)
-                        index = self.connection.port_combo.count() - 1
-                    self.connection.port_combo.setCurrentIndex(index)
-            self.connection._port_info()
+            self.ports.ports = ports
+            self.connection.show_ports(ports)
             if self.service.state == ConnectionState.DISCONNECTED:
                 self.statusBar().showMessage(
                     f"Found {len(ports)} port(s) · select one, then connect"
@@ -354,7 +347,6 @@ class MainWindow(QMainWindow):
                 raise
             self.statusBar().showMessage(str(exc), 3000)
         finally:
-            self._scanning = False
             self.connection.refresh_button.setEnabled(
                 self.service.state == ConnectionState.DISCONNECTED and not self._closing
             )
@@ -362,11 +354,11 @@ class MainWindow(QMainWindow):
     async def _toggle_connection(self) -> None:
         if self.service.state == ConnectionState.CONNECTED:
             self.tx.stop_repeat()
-            await self.service.disconnect()
+            await self.ports.disconnect()
         elif self.service.state == ConnectionState.DISCONNECTED:
             config = self.connection._config()
             self._save_settings()
-            await self.service.connect(
+            await self.ports.connect(
                 config,
                 self.log_directory,
                 record_logs=self.connection.recording_checkbox.isChecked(),
@@ -683,7 +675,7 @@ class MainWindow(QMainWindow):
         self.connection.capture_label.setToolTip("")
         self._plot_parser.reset()
         self._restore_project()
-        self._ports = None
+        self.ports.ports = None
         self._spawn(self._refresh_ports())
         self._update_recording_ui()
 
@@ -758,7 +750,7 @@ class MainWindow(QMainWindow):
             self._closing = True
             self._rate_timer.stop()
             self._scan_timer.stop()
-            self.tx.stop_repeat()
+            self.tx.close()
             self.monitor.inspector.close()
             self.protocol.close()
             self.plot_window.force_close()
