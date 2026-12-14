@@ -1,60 +1,35 @@
 import asyncio
 import logging
-import time
-from collections.abc import Coroutine
 from pathlib import Path
-from typing import Any
 
-from PyQt6.QtCore import QSettings, QStandardPaths, Qt, QTimer
-from PyQt6.QtGui import (
-    QAction,
-    QKeySequence,
-    QResizeEvent,
-)
-from PyQt6.QtWidgets import (
-    QBoxLayout,
-    QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QMainWindow,
-    QMessageBox,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QWidget,
-)
+from PyQt6.QtCore import QSettings, QStandardPaths, Qt
+from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
-from serialtool.controllers.connection import ConnectionController
 from serialtool.controllers.project import ProjectController
 from serialtool.controllers.reception import ReceptionController
 from serialtool.controllers.recording import RecordingController
+from serialtool.controllers.tasks import Tasks
 from serialtool.controllers.transmission import TransmissionController
-from serialtool.core.models import (
-    ConnectionState,
-    SerialToolError,
-)
-from serialtool.core.plot.analysis import Snapshot, write_csv
+from serialtool.core.models import ConnectionState, SerialToolError
 from serialtool.services.serial_service import SerialService
 from serialtool.services.settings_service import ProjectSettings
 from serialtool.ui.commands.binding import SendBinding
-from serialtool.ui.commands.panel import CommandPanel
 from serialtool.ui.common.theme import (
     DEFAULT_THEME,
     Theme,
     apply_window_titlebar_theme,
     get_theme,
-    load_tinted_icon,
 )
-from serialtool.ui.common.widgets import (
-    make_label,
-)
-from serialtool.ui.connection.panel import ConnectionPanel
+from serialtool.ui.connection.binding import ConnectionBinding
 from serialtool.ui.connection.preferences import Preferences
 from serialtool.ui.connection.profiles import Profiles
 from serialtool.ui.logging.binding import RecordingBinding
-from serialtool.ui.monitor.panel import MonitorPanel
+from serialtool.ui.monitor.exports import Exports
+from serialtool.ui.monitor.status import SessionStatus
 from serialtool.ui.plot.window import PlotWindow
 from serialtool.ui.protocol.window import ProtocolWindow
+from serialtool.ui.workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -66,13 +41,10 @@ class MainWindow(QMainWindow):
         self.resize(1220, 820)
         self.setMinimumSize(630, 510)
         self._watch_screen = False
-        self._narrow_sidebar = False
-        self._wide_sidebar = True
-        self._connected_at = None
         self._theme: Theme = get_theme(DEFAULT_THEME)
         self.finished = asyncio.Event()
         self._closing = False
-        self._tasks: set[asyncio.Task[None]] = set()
+        self.tasks = Tasks(lambda message: self._report_error(message))
         self._settings = settings if settings is not None else QSettings("SerialTool", "SerialTool")
         data_directory = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation
@@ -80,7 +52,6 @@ class MainWindow(QMainWindow):
         self.default_log_directory = Path(data_directory) / "logs"
         self.service = SerialService(self)
         self.plot_window = PlotWindow(self._theme, self)
-        self.plot_window.export_requested.connect(lambda *args: self._spawn(self._write_csv(*args)))
         self.rx = ReceptionController(lambda: self.plot_window.capturing)
         self.rx.points.connect(self.plot_window.append_points)
         self.rx.boundary.connect(self.plot_window.capture_boundary)
@@ -88,7 +59,9 @@ class MainWindow(QMainWindow):
         self.protocol.applied.connect(self._apply_protocol)
         self.settings = ProjectSettings(self._settings)
         self.projects = ProjectController(self.settings, self.service)
-        self.recording = RecordingController(self.service, self._spawn, self.default_log_directory)
+        self.recording = RecordingController(
+            self.service, self.tasks.spawn, self.default_log_directory
+        )
         self.profiles = Profiles(self.settings)
         self.profiles.requested.connect(self._switch_project)
         self._build_ui()
@@ -96,7 +69,7 @@ class MainWindow(QMainWindow):
             self.recording,
             self.connection,
             self._theme,
-            self._spawn,
+            self.tasks.spawn,
             self._save_settings,
             self._append_system,
             self._report_error,
@@ -114,70 +87,44 @@ class MainWindow(QMainWindow):
         )
         self.service.error_occurred.connect(self._on_service_error)
         self._on_state_changed(ConnectionState.DISCONNECTED)
-        self._rate_timer = QTimer(self)
-        self._rate_timer.timeout.connect(self._update_rate)
-        self._rate_timer.start(1000)
-        self._scan_timer = QTimer(self)
-        self._scan_timer.timeout.connect(lambda: self._spawn(self._refresh_ports(auto=True)))
-        self._scan_timer.start(2000)
-        QTimer.singleShot(0, lambda: self._spawn(self._refresh_ports()))
 
     def _build_ui(self) -> None:
-        root = QWidget()
-        layout = QHBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        self.connection = ConnectionPanel(self.profiles, self.recording.directory)
-        self.sidebar = QScrollArea()
-        self.sidebar.setWidgetResizable(True)
-        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
-        self.sidebar.setFixedWidth(306)
-        self.sidebar.setWidget(self.connection)
-        layout.addWidget(self.sidebar)
-        self.monitor = MonitorPanel(self._theme)
-        self.monitor.notice.connect(self.statusBar().showMessage)
-        self.connection.back_button.clicked.connect(self._toggle_sidebar)
-        self.connection.theme_button.clicked.connect(self._toggle_theme)
-        self.connection.refresh_button.clicked.connect(lambda: self._spawn(self._refresh_ports()))
-        self.connection.connect_button.clicked.connect(
-            lambda: self._spawn(self._toggle_connection())
+        self.workspace = Workspace(
+            self.profiles, self.recording.directory, self.settings, self._theme
         )
-        self.monitor.sidebar_button.clicked.connect(self._toggle_sidebar)
+        self.setCentralWidget(self.workspace)
+        self.monitor = self.workspace.monitor
+        self.connection = self.workspace.connection
+        self.command_panel = self.workspace.command_panel
+        self.connection.theme_button.clicked.connect(self._toggle_theme)
         self.monitor.protocol_button.clicked.connect(self._open_protocol)
         self.monitor.encoding_combo.currentTextChanged.connect(self._encoding_changed)
         self.monitor.pause.toggled.connect(self._pause_changed)
         self.monitor.plot_button.clicked.connect(self._open_plot_window)
-        self.monitor.export_button.clicked.connect(self._export_view)
-        self.monitor.terminal.refreshed.connect(self._update_counters)
-        self.monitor.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self.monitor, 1)
-        self.command_panel = CommandPanel(self.settings, self)
-        layout.addWidget(self.command_panel)
-        self.command_panel.hide()
-        self.monitor.commands.library.toggled.connect(self._fit_layout)
-        self.command_panel.close_requested.connect(
-            lambda: self.monitor.commands.library.setChecked(False)
+        self.tx = TransmissionController(self.service, self.tasks.spawn)
+        self.status = SessionStatus(self.monitor, self.rx, self.tx, self._theme)
+        self.setStatusBar(self.status)
+        self.monitor.notice.connect(self.status.showMessage)
+        self.exports = Exports(
+            self.monitor, self.plot_window, self.tasks, self.statusBar().showMessage
         )
-        self.ports = ConnectionController(self.service)
-        self.tx = TransmissionController(self.service, self._spawn)
-        self.stop_repeat = QPushButton("Stop repeat · Esc")
+        self.link = ConnectionBinding(
+            self.connection,
+            self.service,
+            self.tx,
+            self.recording,
+            self.tasks,
+            self._save_settings,
+            self.statusBar().showMessage,
+        )
         self.sender = SendBinding(
             self.tx,
             self.monitor,
             self.command_panel,
-            self.stop_repeat,
-            self.connection._selected_port,
+            self.status.stop_repeat,
+            self.connection.selected_port,
             lambda msg: self._report_error(msg),
         )
-        self.setCentralWidget(root)
-        self.statusBar().setSizeGripEnabled(True)
-        self.duration = make_label("", "muted")
-        self.statusBar().addPermanentWidget(self.duration)
-        self.badge = make_label("", "badge")
-        self.statusBar().addPermanentWidget(self.badge)
-        self.statusBar().showMessage("Ready · select a port, then connect")
-
         shortcut = QAction("Send", self)
         shortcut.setShortcut(QKeySequence("Ctrl+Return"))
         shortcut.triggered.connect(self.sender.request_editor)
@@ -186,58 +133,6 @@ class MainWindow(QMainWindow):
         stop.setShortcut(QKeySequence("Esc"))
         stop.triggered.connect(self.tx.stop_repeat)
         self.addAction(stop)
-        self.stop_repeat.setObjectName("danger")
-        self.stop_repeat.clicked.connect(self.tx.stop_repeat)
-        self.statusBar().addPermanentWidget(self.stop_repeat)
-        self.stop_repeat.hide()
-
-    def _toggle_sidebar(self) -> None:
-        if (
-            self.monitor.commands.library.isChecked()
-            and self.width() < 936 + self.command_panel.WIDTH
-        ):
-            self.monitor.commands.library.setChecked(False)
-            self._wide_sidebar = True
-            self._narrow_sidebar = True
-        elif self.width() < 936:
-            self._narrow_sidebar = not self.sidebar.isVisible()
-        else:
-            self._wide_sidebar = not self.sidebar.isVisible()
-        self._fit_layout()
-
-    def _fit_layout(self) -> None:
-        narrow = self.width() < 936
-        opened = self._narrow_sidebar if narrow else self._wide_sidebar
-        commands_open = self.monitor.commands.library.isChecked()
-        panel_width = self.command_panel.WIDTH if commands_open else 0
-        remaining = self.width() - panel_width
-        if commands_open and remaining < 936:
-            opened = False
-        self.command_panel.setMaximumWidth(
-            self.width() if commands_open and remaining < 630 else self.command_panel.WIDTH
-        )
-        self.command_panel.setVisible(commands_open)
-        self.monitor.sidebar_button.setChecked(opened)
-        self.sidebar.setVisible(opened)
-        self.monitor.setVisible(remaining >= 630 and not (narrow and opened))
-        self.connection.back_button.setVisible(narrow)
-        self.connection.connection_title.setVisible(not narrow)
-        self.sidebar.setFixedWidth(self.width() if narrow and opened else 306)
-        width = remaining - (306 if opened and not narrow else 0)
-        compact = width < 900
-        self.monitor.monitor_title.setVisible(not compact)
-        direction = QBoxLayout.Direction
-        self.monitor.toolbar.setDirection(
-            direction.TopToBottom if compact else direction.LeftToRight
-        )
-        self.monitor.send_editor.setFixedHeight(68 if self.height() < 650 else 104)
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        if hasattr(self, "monitor"):
-            if event.size().width() < 936 and event.oldSize().width() >= 936:
-                self._narrow_sidebar = False
-            self._fit_layout()
 
     def _toggle_theme(self) -> None:
         next_theme = "dark" if self._theme.name == "light" else "light"
@@ -251,27 +146,10 @@ class MainWindow(QMainWindow):
         self.monitor.terminal.flush()
         self._theme = get_theme(name)
         self.setStyleSheet(self._theme.stylesheet)
-        self.monitor.terminal.apply_theme(self._theme)
-        icon_color = self._theme.icon_color
-        self.connection.refresh_button.setIcon(load_tinted_icon("refresh.svg", icon_color, 14))
-        self.monitor.plot_button.setIcon(load_tinted_icon("plot.svg", icon_color, 14))
-        self.monitor.clear_button.setIcon(load_tinted_icon("clear.svg", icon_color, 14))
-        self.monitor.export_button.setIcon(load_tinted_icon("export.svg", icon_color, 14))
+        self.workspace.apply_theme(self._theme)
         self.plot_window.apply_theme(self._theme)
-        self.protocol.setStyleSheet(self._theme.stylesheet)
-        apply_window_titlebar_theme(self.protocol, self._theme)
-        self.monitor.inspector.model.theme = self._theme
-        self.monitor.inspector.list.viewport().update()
-        self.connection._folder_icon_label.setPixmap(
-            load_tinted_icon("folder.svg", self._theme.muted_icon_color, 14).pixmap(14, 14)
-        )
-        if self._theme.name == "light":
-            self.connection.theme_button.setText("Dark")
-            self.connection.theme_button.setIcon(load_tinted_icon("moon.svg", icon_color, 14))
-        else:
-            self.connection.theme_button.setText("Light")
-            self.connection.theme_button.setIcon(load_tinted_icon("sun.svg", icon_color, 14))
-        self._update_badge_style(self.service.state.value)
+        self.protocol.apply_theme(self._theme)
+        self.status.apply_theme(self._theme, self.service.state)
         self.logs.apply_theme(self._theme)
         apply_window_titlebar_theme(self, self._theme)
 
@@ -297,114 +175,20 @@ class MainWindow(QMainWindow):
             self._fit_screen()
         apply_window_titlebar_theme(self, self._theme)
 
-    def _spawn(self, operation: Coroutine[Any, Any, None]) -> None:
-        if self._closing:
-            operation.close()
-            return
-        task = asyncio.create_task(self._execute(operation))
-        self._tasks.add(task)
-        task.add_done_callback(self._task_done)
-
-    async def _execute(self, operation: Coroutine[Any, Any, None]) -> None:
-        try:
-            await operation
-        except (SerialToolError, OSError) as exc:
-            self._report_error(str(exc))
-
-    def _task_done(self, task: asyncio.Task[None]) -> None:
-        self._tasks.discard(task)
-        if not task.cancelled() and (error := task.exception()) is not None:
-            logger.error(
-                "Unhandled UI task error",
-                exc_info=(type(error), error, error.__traceback__),
-            )
-            self._report_error(f"Internal error: {error}")
-
-    async def _refresh_ports(self, auto: bool = False) -> None:
-        if self.ports.scanning or self._closing or self.connection.port_combo.view().isVisible():
-            return
-        if not auto:
-            self.connection.refresh_button.setEnabled(False)
-        try:
-            ports = await self.ports.scan(auto)
-            if self._closing or self.connection.port_combo.view().isVisible():
-                return
-            if ports is None:
-                return
-            self.ports.ports = ports
-            self.connection.show_ports(ports)
-            if self.service.state == ConnectionState.DISCONNECTED:
-                self.statusBar().showMessage(
-                    f"Found {len(ports)} port(s) · select one, then connect"
-                    if ports
-                    else "No ports found · waiting for a device"
-                )
-        except SerialToolError as exc:
-            if not auto:
-                raise
-            self.statusBar().showMessage(str(exc), 3000)
-        finally:
-            self.connection.refresh_button.setEnabled(
-                self.service.state == ConnectionState.DISCONNECTED and not self._closing
-            )
-
-    async def _toggle_connection(self) -> None:
-        if self.service.state == ConnectionState.CONNECTED:
-            self.tx.stop_repeat()
-            await self.ports.disconnect()
-        elif self.service.state == ConnectionState.DISCONNECTED:
-            config = self.connection._config()
-            self._save_settings()
-            await self.ports.connect(
-                config,
-                self.recording.directory,
-                record_logs=self.connection.recording_checkbox.isChecked(),
-                capture_raw=self.connection.raw_checkbox.isChecked(),
-            )
-
-    def _update_badge_style(self, state: str) -> None:
-        connected = state == ConnectionState.CONNECTED
-        disconnected = state == ConnectionState.DISCONNECTED
-        color = (
-            self._theme.badge_connected
-            if connected
-            else self._theme.badge_transition
-            if not disconnected
-            else self._theme.badge_disconnected
-        )
-        self.badge.setStyleSheet(f"color: {color};")
-
     def _on_state_changed(self, state: str) -> None:
         connected = state == ConnectionState.CONNECTED
         disconnected = state == ConnectionState.DISCONNECTED
-        labels = {
-            ConnectionState.DISCONNECTED: "Disconnected",
-            ConnectionState.CONNECTING: "Connecting...",
-            ConnectionState.CONNECTED: "Connected",
-            ConnectionState.DISCONNECTING: "Disconnecting...",
-        }
-        self.badge.setText(f"●  {labels[state]}")
-        self._update_badge_style(state)
-        for control in self.connection._connection_controls:
-            control.setEnabled(disconnected and not self._closing)
+        self.link.apply_state(connected, disconnected)
         self.logs.refresh()
-        self.connection.connect_button.setEnabled((connected or disconnected) and not self._closing)
-        self.connection.connect_button.setText("Disconnect" if connected else "Connect")
-        self.connection.connect_button.setObjectName("danger" if connected else "primary")
-        self.connection.connect_button.style().unpolish(self.connection.connect_button)
-        self.connection.connect_button.style().polish(self.connection.connect_button)
         self.tx.reset_session()
-        self._connected_at = time.monotonic() if connected else None
-        self.duration.setText("00:00:00" if connected else "")
         if connected:
-            self._narrow_sidebar = False
-            self._fit_layout()
+            self.workspace.show_monitor()
             self.rx.start_session(self.monitor.encoding_combo.currentText())
             self.plot_window.start_session()
-            self._update_counters()
+            self.status.update_counters()
             self.monitor.terminal.reset_decoders()
             self._append_system(
-                f"Connected to {self.connection._selected_port()} @ "
+                f"Connected to {self.connection.selected_port()} @ "
                 f"{self.connection.baud_combo.currentText()} baud"
             )
         elif disconnected:
@@ -412,7 +196,7 @@ class MainWindow(QMainWindow):
             self.rx.finish(self.monitor.encoding_combo.currentText())
             self.monitor.terminal.flush()
             self.monitor.terminal.reset_decoders()
-        self.statusBar().showMessage(labels[state])
+        self.status.set_state(state)
 
     def _open_protocol(self):
         self.monitor.protocol_button.setChecked(self.rx.protocol.active)
@@ -450,27 +234,10 @@ class MainWindow(QMainWindow):
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             dialog.open()
 
-    def _update_counters(self) -> None:
-        self.monitor.rx_label.setText(f"RX  {self.rx.rx_bytes:,} B")
-        self.monitor.tx_label.setText(f"TX  {self.rx.tx_bytes:,} B")
-
-    def _update_rate(self) -> None:
-        if self._connected_at is not None:
-            elapsed = int(time.monotonic() - self._connected_at)
-            hours, seconds = divmod(elapsed, 3600)
-            minutes, seconds = divmod(seconds, 60)
-            self.duration.setText(f"{hours:02}:{minutes:02}:{seconds:02}")
-        self.monitor.rate_label.setText(f"{self.rx.rx_bytes - self.rx.last_rx:,} B/s")
-        self.rx.last_rx = self.rx.rx_bytes
-
     def _encoding_changed(self, encoding: str) -> None:
         self.service.encoding = encoding
         self.rx.change_encoding(encoding)
         self.monitor.terminal.reset_decoders()
-
-    async def _write_csv(self, path: Path, basis: str, unit: str, snapshot: Snapshot) -> None:
-        await asyncio.to_thread(write_csv, path, basis, unit, snapshot)
-        self.statusBar().showMessage(f"Plot exported: {path}", 5000)
 
     def _open_plot_window(self) -> None:
         self.plot_window.show()
@@ -489,26 +256,14 @@ class MainWindow(QMainWindow):
         else:
             self._append_system("Display resumed")
 
-    def _export_view(self) -> None:
-        filename, _ = QFileDialog.getSaveFileName(
-            self, "Export current view", "serial_view.txt", "Text files (*.txt)"
-        )
-        if filename:
-            self.monitor.terminal.flush()
-            self._spawn(self._write_export(Path(filename), self.monitor.terminal.toPlainText()))
-
-    async def _write_export(self, path: Path, content: str) -> None:
-        await asyncio.to_thread(path.write_text, content, encoding="utf-8")
-        self.statusBar().showMessage(f"View exported: {path}")
-
     def _restore_settings(self) -> None:
         settings = self._settings
         self._theme = get_theme(settings.value("theme", DEFAULT_THEME, type=str))
         if settings.contains("geometry"):
             self.restoreGeometry(settings.value("geometry"))
 
-        self._wide_sidebar = settings.value("sidebar", True, type=bool)
-        self._fit_layout()
+        self.workspace.wide_sidebar = settings.value("sidebar", True, type=bool)
+        self.workspace.fit_layout()
         self._restore_project()
 
     def _switch_project(self, key: str) -> None:
@@ -527,14 +282,13 @@ class MainWindow(QMainWindow):
         self.command_panel.reload()
         self.monitor.send_editor.clear()
         self.monitor.pause.setChecked(False)
-        self.monitor._clear_terminal()
+        self.monitor.clear_terminal()
         self.monitor.inspector.clear_filters()
         self.rx.reset_counts()
-        self._update_counters()
-        self._update_rate()
+        self.status.update_counters()
+        self.status.update_rate()
         self._restore_project()
-        self.ports.ports = None
-        self._spawn(self._refresh_ports())
+        self.link.reload()
         self.logs.refresh()
 
     def _restore_project(self):
@@ -547,7 +301,7 @@ class MainWindow(QMainWindow):
         settings = self._settings
         settings.setValue("theme", self._theme.name)
         settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("sidebar", self._wide_sidebar)
+        settings.setValue("sidebar", self.workspace.wide_sidebar)
         settings = self.settings
         self.plot_window.save_project(settings)
         self.preferences.save(settings)
@@ -560,8 +314,9 @@ class MainWindow(QMainWindow):
         event.ignore()
         if not self._closing:
             self._closing = True
-            self._rate_timer.stop()
-            self._scan_timer.stop()
+            self.tasks.closing = True
+            self.status.stop()
+            self.link.stop()
             self.recording.closed = True
             self.tx.close()
             self.monitor.inspector.close()
@@ -569,11 +324,10 @@ class MainWindow(QMainWindow):
             self.plot_window.force_close()
             self.centralWidget().setEnabled(False)
             task = asyncio.create_task(self._finish_close())
-            task.add_done_callback(self._task_done)
+            task.add_done_callback(self.tasks.done)
 
     async def _finish_close(self) -> None:
-        if self._tasks:
-            await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
+        await self.tasks.drain()
         await self.service.shutdown()
         self.monitor.terminal.flush()
         try:

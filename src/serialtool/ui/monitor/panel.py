@@ -1,8 +1,5 @@
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import (
-    QAction,
-    QKeySequence,
-)
+from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
@@ -14,9 +11,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from serialtool.core.models import (
-    ENCODINGS,
-)
+from serialtool.core.models import ENCODINGS
 from serialtool.ui.commands.send_bar import CommandBar
 from serialtool.ui.common.widgets import (
     make_combo,
@@ -100,7 +95,7 @@ class MonitorPanel(QFrame):
         )
         self.clear_button = QPushButton("Clear")
         self.clear_button.setIconSize(QSize(14, 14))
-        self.clear_button.clicked.connect(self._clear_terminal)
+        self.clear_button.clicked.connect(self.clear_terminal)
         self.export_button = QPushButton("Export")
         self.export_button.setIconSize(QSize(14, 14))
         self.export_button.setToolTip(
@@ -184,7 +179,7 @@ class MonitorPanel(QFrame):
         self.inspector.toggle_block(self.terminal.textCursor().block())
         self.notice.emit("Bookmark toggled · Ctrl+F to view", 2500)
 
-    def _clear_terminal(self) -> None:
+    def clear_terminal(self) -> None:
         self.terminal.flush()
         self.terminal.clear()
         self.inspector.refresh()

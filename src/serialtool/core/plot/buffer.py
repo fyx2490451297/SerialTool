@@ -49,7 +49,7 @@ class PlotBuffer:
         self.series: dict[str, PlotSeries] = {}
         self.axis = PlotAxis()
         self._window_size = 500
-        self._paused = False
+        self.paused = False
 
     def resize(self, size):
         self._window_size = max(10, size)
@@ -57,7 +57,7 @@ class PlotBuffer:
             item.live = deque(item.live, maxlen=self._window_size)
 
     def set_paused(self, paused):
-        self._paused = paused
+        self.paused = paused
         for series in self.series.values():
             series.frozen = tuple(series.live) if paused else None
 
@@ -80,7 +80,7 @@ class PlotBuffer:
                     name=point.channel,
                     color_index=len(self.series),
                     live=deque(maxlen=self._window_size),
-                    frozen=() if self._paused else None,
+                    frozen=() if self.paused else None,
                 )
                 self.series[point.channel] = series
                 added_channels.append(point.channel)

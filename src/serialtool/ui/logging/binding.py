@@ -2,16 +2,10 @@ import asyncio
 from pathlib import Path
 
 from PyQt6.QtCore import QSignalBlocker, QUrl
-from PyQt6.QtGui import (
-    QDesktopServices,
-)
-from PyQt6.QtWidgets import (
-    QFileDialog,
-)
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import QFileDialog
 
-from serialtool.core.models import (
-    SerialToolError,
-)
+from serialtool.core.models import SerialToolError
 
 
 class RecordingBinding:
@@ -20,7 +14,7 @@ class RecordingBinding:
         self.connection = connection
         self.service = controller.service
         self._theme = theme
-        self._log_path = None
+        self.log_path = None
         self.message = message
         self.report = report
         self.save = save
@@ -41,7 +35,7 @@ class RecordingBinding:
     def reset(self):
         self.connection.recording_checkbox.setChecked(False)
         self.connection.raw_checkbox.setChecked(False)
-        self._log_path = None
+        self.log_path = None
         self.connection.log_label.setText("No log file yet")
         self.connection.log_label.setToolTip("")
         self.connection.capture_label.hide()
@@ -49,8 +43,8 @@ class RecordingBinding:
         self.connection.capture_label.setToolTip("")
 
     def _on_journal_started(self, path: str) -> None:
-        self._log_path = Path(path)
-        self.connection.log_label.setText(self._log_path.name)
+        self.log_path = Path(path)
+        self.connection.log_label.setText(self.log_path.name)
         self.connection.log_label.setToolTip(path)
         self.message(f"Log: {path}")
 
@@ -108,7 +102,7 @@ class RecordingBinding:
                 self.report(str(exc))
 
     async def _open_log_directory(self) -> None:
-        directory = self._log_path.parent if self._log_path else self.controller.directory
+        directory = self.log_path.parent if self.log_path else self.controller.directory
         await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
             raise SerialToolError(f"Cannot open folder: {directory}")

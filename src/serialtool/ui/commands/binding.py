@@ -18,7 +18,7 @@ class SendBinding:
         self.report = report
         tx.changed.connect(self._send_controls)
         tx.sent.connect(self._sent)
-        monitor.commands.selected.connect(self._load_command)
+        monitor.commands.selected.connect(self.load_command)
         monitor.commands.repeat.clicked.connect(self._toggle_repeat)
         monitor.send_button.clicked.connect(self.request_editor)
         panel.send_requested.connect(self.request)
@@ -38,12 +38,12 @@ class SendBinding:
     def load_template(self, cmd):
         value = resolve(self.monitor, cmd)
         if value:
-            self._load_command(value)
+            self.load_command(value)
             if not self.monitor.isVisible():
                 self.monitor.commands.library.setChecked(False)
                 self.monitor.send_editor.setFocus()
 
-    def _load_command(self, cmd: Command) -> None:
+    def load_command(self, cmd: Command) -> None:
         if self.tx.repeating:
             return
         self.monitor.send_editor.setPlainText(cmd.body)

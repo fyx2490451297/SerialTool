@@ -8,24 +8,13 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QCloseEvent,
-    QColor,
-    QPainter,
-    QPixmap,
-)
+from PyQt6.QtGui import QCloseEvent, QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -36,6 +25,7 @@ from PyQt6.QtWidgets import (
 from serialtool.core.binary import Protocol
 from serialtool.core.plot.analysis import Scale, Snapshot, measure
 from serialtool.core.plot.axis import PlotAxis
+from serialtool.core.plot.buffer import PlotSeries
 from serialtool.core.plot.parser import PlotPoint
 from serialtool.ui.common.theme import (
     DEFAULT_THEME,
@@ -44,7 +34,8 @@ from serialtool.ui.common.theme import (
     get_theme,
     load_tinted_icon,
 )
-from serialtool.ui.plot.canvas import PlotCanvas, PlotSeries, format_tick
+from serialtool.ui.plot.canvas import PlotCanvas, format_tick
+from serialtool.ui.plot.scale_dialog import edit_scale
 
 WINDOW_SIZE_OPTIONS = (100, 200, 500, 1000, 2000)
 
@@ -304,81 +295,14 @@ class PlotWindow(QWidget):
         series = self.canvas.series.get(self.channel.currentText())
         if not series:
             return
-        dlg = QDialog(self)
-        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dlg.setWindowTitle(f"Display scale · {series.name}")
-        form = QFormLayout(dlg)
-        scale = series.scale
-        side = QComboBox()
-        side.addItems(["Left", "Right"])
-        side.setCurrentIndex(int(scale.right))
-        unit = QLineEdit(scale.unit)
-        unit.setMaxLength(16)
-        gain = QLineEdit(str(scale.gain))
-        offset = QLineEdit(str(scale.offset))
-        source = self._binary_fields.get(series.name)
-        if source:
-            for widget in (unit, gain):
-                widget.setReadOnly(True)
-                widget.setToolTip("Configured in Protocol → Frame & fields")
-        color = QPushButton(scale.color or "Theme default")
 
-        def pick():
-            choice = QColorDialog.getColor(QColor(self.canvas.color(series)), dlg)
-            if choice.isValid():
-                color.setText(choice.name())
-
-        color.clicked.connect(pick)
-        for label, widget in (
-            ("Y axis", side),
-            ("Unit", unit),
-            ("Gain", gain),
-            ("Offset", offset),
-            ("Color", color),
-        ):
-            form.addRow(label, widget)
-        form.addRow(QLabel("Displayed value = raw × gain + offset"))
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-            | QDialogButtonBox.StandardButton.Reset
-        )
-        form.addRow(buttons)
-
-        def reset():
-            side.setCurrentIndex(0)
-            unit.setText(source.unit if source else "")
-            gain.setText(str(source.gain) if source else "1")
-            offset.setText("0")
-            color.setText("Theme default")
-
-        def apply():
-            try:
-                g, o = float(gain.text()), float(offset.text())
-                if not math.isfinite(g) or not math.isfinite(o):
-                    raise ValueError
-            except ValueError:
-                QMessageBox.warning(
-                    dlg, "Invalid scale", "Enter finite numbers for gain and offset."
-                )
-                return
+        def update(scale):
             if self.canvas.series.get(series.name) is series:
-                self.set_scale(
-                    series.name,
-                    Scale(
-                        unit.text().strip(),
-                        g,
-                        o,
-                        bool(side.currentIndex()),
-                        color.text() if color.text().startswith("#") else "",
-                    ),
-                )
-            dlg.accept()
+                self.set_scale(series.name, scale)
 
-        buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(reset)
-        buttons.accepted.connect(apply)
-        buttons.rejected.connect(dlg.reject)
-        dlg.open()
+        edit_scale(
+            self, series, self._binary_fields.get(series.name), self.canvas.color(series), update
+        )
 
     def save_project(self, settings):
         for name in ("mode", "unit", "wrap", "window_combo"):

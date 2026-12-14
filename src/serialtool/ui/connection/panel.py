@@ -1,7 +1,5 @@
 from PyQt6.QtCore import QSignalBlocker, QSize, Qt
-from PyQt6.QtGui import (
-    QIntValidator,
-)
+from PyQt6.QtGui import QIntValidator
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -13,11 +11,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from serialtool.core.models import (
-    BAUD_RATES,
-    SerialConfig,
-    SerialToolError,
-)
+from serialtool.core.models import BAUD_RATES, SerialConfig, SerialToolError
 from serialtool.ui.common.widgets import (
     ElidedLabel,
     make_combo,
@@ -125,7 +119,7 @@ class ConnectionPanel(QFrame):
         self.connect_button.setMinimumHeight(40)
         self.connect_button.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(self.connect_button)
-        self._connection_controls = [
+        self.connection_controls = [
             self.profiles,
             self.port_combo,
             self.baud_combo,
@@ -177,10 +171,10 @@ class ConnectionPanel(QFrame):
 
         dir_row = QHBoxLayout()
         dir_row.setSpacing(6)
-        self._folder_icon_label = QLabel()
-        self._folder_icon_label.setFixedSize(14, 14)
+        self.folder_icon_label = QLabel()
+        self.folder_icon_label.setFixedSize(14, 14)
         self.directory_label = ElidedLabel(str(log_directory))
-        dir_row.addWidget(self._folder_icon_label)
+        dir_row.addWidget(self.folder_icon_label)
         dir_row.addWidget(self.directory_label, 1)
         log_card_layout.addLayout(dir_row)
         layout.addWidget(log_card)
@@ -196,16 +190,16 @@ class ConnectionPanel(QFrame):
     def _port_info(self) -> None:
         self.port_combo.setToolTip(self.port_combo.currentText() or "Select an available port")
 
-    def _selected_port(self) -> str:
+    def selected_port(self) -> str:
         return self.port_combo.currentData() or ""
 
-    def _config(self) -> SerialConfig:
+    def config(self) -> SerialConfig:
         try:
             baudrate = int(self.baud_combo.currentText().strip())
         except ValueError as exc:
             raise SerialToolError("Enter a valid integer baud rate.") from exc
         config = SerialConfig(
-            port=self._selected_port(),
+            port=self.selected_port(),
             baudrate=baudrate,
             bytesize=int(self.data_bits.currentData()),
             parity=self.parity.currentData(),
@@ -216,7 +210,7 @@ class ConnectionPanel(QFrame):
         return config
 
     def show_ports(self, ports):
-        current = self._selected_port()
+        current = self.selected_port()
         with QSignalBlocker(self.port_combo):
             self.port_combo.clear()
             for device, description in ports:

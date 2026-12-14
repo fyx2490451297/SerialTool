@@ -7,7 +7,7 @@ class ConnectionController:
     def __init__(self, service):
         self.service = service
         self.scanning = False
-        self.ports = None
+        self.last_ports = None
 
     async def scan(self, auto=False):
         if self.scanning:
@@ -15,7 +15,7 @@ class ConnectionController:
         self.scanning = True
         try:
             ports = await self.service.available_ports()
-            if not auto or self.ports != ports:
+            if not auto or self.last_ports != ports:
                 return ports
         finally:
             self.scanning = False

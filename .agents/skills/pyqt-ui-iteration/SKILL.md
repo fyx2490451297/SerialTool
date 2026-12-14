@@ -6,15 +6,17 @@ description: SerialTool PyQt6 UI, Light/Dark theme, SVG icon tinting, layout geo
 # PyQt6 UI Iteration (SerialTool)
 
 ## Key Files
-- `src/serialtool/ui/theme.py` — `Theme` dataclass, `LIGHT_THEME`, `DARK_THEME`, `DEFAULT_THEME = "light"`, `get_theme()`, `load_tinted_icon()`.
-- `src/serialtool/ui/main_window.py` — `MainWindow`, `ElidedLabel`, `make_pill()`, `make_divider()`, `_apply_theme()`, `_toggle_theme()`.
-- `src/serialtool/ui/log_highlighter.py` — `LogHighlighter` with `set_colors(colors, rehighlight=True)`.
+- `src/serialtool/ui/common/theme.py` — `Theme` dataclass, `LIGHT_THEME`, `DARK_THEME`, `DEFAULT_THEME = "light"`, `get_theme()`, `load_tinted_icon()`.
+- `src/serialtool/ui/main_window.py` — `MainWindow`, `_apply_theme()`, `_toggle_theme()`.
+- `src/serialtool/ui/common/widgets.py` — `ElidedLabel`, `make_pill()`, `make_divider()`.
+- `src/serialtool/ui/workspace.py` — `Workspace`, responsive layout for the connection, monitor and commands panels.
+- `src/serialtool/ui/monitor/highlighter.py` — `LogHighlighter` with `set_colors(colors, rehighlight=True)`.
 - `src/serialtool/ui/assets/*.svg` — Monochrome SVGs tinted at runtime + light/dark combobox chevrons.
 - `tests/gui_smoke.py` — Offscreen Qt + qasync end-to-end UI smoke test.
 
 ## Required Invariants
 1. **Dual-Theme Parity**: Any new color token or styled widget must be defined in both `LIGHT_THEME` and `DARK_THEME` in `theme.py`. Keep `LOG_LEVEL_COLORS` and `STYLESHEET` exports intact for compatibility.
-2. **Dynamic Theme Switching**: Switching themes in `_apply_theme()` must re-apply QSS, re-tint all SVG icons via `load_tinted_icon()`, and call `self.log_highlighter.set_colors(...)` so existing log lines recolor immediately.
+2. **Dynamic Theme Switching**: Switching themes in `_apply_theme()` must re-apply QSS, re-tint all SVG icons via `load_tinted_icon()`, and call `self._log_highlighter.set_colors(...) in Terminal.apply_theme()` so existing log lines recolor immediately.
 3. **Stable Pill Sizing**: Checkable `#pill` buttons (`Timestamps`, `Auto-scroll`, `Wrap`, `Pause`) must inherit `QAbstractButton` (`.isChecked()`, `.setChecked()`, `.toggled`) and must not change `font-weight` on `:checked` (prevents Qt text clipping).
 4. **Sidebar Layout Geometry**: `tests/gui_smoke.py` checks `sidebar.contentsRect().contains(widget.geometry())` for `port_combo`, `flow_control`, `connect_button`, `recording_checkbox`, and `choose_directory_button`. Keep these widgets parented to `sidebar` (adding a `QGridLayout` directly to `sidebar`'s layout preserves parentage; wrapping in a child `QWidget` breaks `geometry()` coordinates).
 5. **Sidebar Vertical Balance**: Keep `addStretch(1)` between the `Connection` section (`Connect` button) and the `Session log` divider so `Session log` anchors cleanly to the bottom of the sidebar.

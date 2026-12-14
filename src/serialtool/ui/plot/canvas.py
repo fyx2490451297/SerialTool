@@ -14,15 +14,11 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
 )
-from PyQt6.QtWidgets import (
-    QWidget,
-)
+from PyQt6.QtWidgets import QWidget
 
 from serialtool.core.plot.analysis import viewport
 from serialtool.core.plot.buffer import PlotBuffer, PlotSeries
-from serialtool.ui.common.theme import (
-    Theme,
-)
+from serialtool.ui.common.theme import Theme
 
 LIGHT_SERIES_COLORS = (
     "#2563eb",
@@ -68,7 +64,6 @@ class PlotCanvas(QWidget):
         self._theme = theme
         self.buffer = PlotBuffer()
         self._auto_y = True
-        self._paused = False
         self._locked_y = {}
         self.plot_rect = QRectF()
         self.view = None
@@ -114,9 +109,8 @@ class PlotCanvas(QWidget):
         self.update()
 
     def set_paused(self, paused: bool) -> None:
-        if paused == self._paused:
+        if paused == self.buffer.paused:
             return
-        self._paused = paused
         self.unsetCursor()
         self.buffer.set_paused(paused)
         self.view = None
@@ -142,7 +136,7 @@ class PlotCanvas(QWidget):
 
     def append_points(self, points, host_ms):
         added = self.buffer.append_points(points, host_ms)
-        if not self._paused:
+        if not self.buffer.paused:
             self._dirty = True
         return added
 

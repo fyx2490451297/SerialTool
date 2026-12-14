@@ -341,9 +341,14 @@ class ProtocolWindow(QWidget):
             self.values.setPlainText(text)
             scroll.setValue(pos)
 
+    def apply_theme(self, theme):
+        self.theme = theme
+        self.setStyleSheet(theme.stylesheet)
+        apply_window_titlebar_theme(self, theme)
+
     def showEvent(self, event):
         super().showEvent(event)
-        apply_window_titlebar_theme(self, self.parent()._theme)
+        apply_window_titlebar_theme(self, self.theme)
         self._update_live()
         self.refresh.start()
 

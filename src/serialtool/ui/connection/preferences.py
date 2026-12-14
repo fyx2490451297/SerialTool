@@ -1,13 +1,8 @@
 from pathlib import Path
 
-from PyQt6.QtWidgets import (
-    QAbstractButton,
-    QComboBox,
-)
+from PyQt6.QtWidgets import QAbstractButton, QComboBox
 
-from serialtool.core.models import (
-    ENCODINGS,
-)
+from serialtool.core.models import ENCODINGS
 
 
 class Preferences:
@@ -64,7 +59,7 @@ class Preferences:
         }
 
     def save(self, settings):
-        settings.setValue("port", self.connection._selected_port())
+        settings.setValue("port", self.connection.selected_port())
         settings.setValue("baudrate", self.connection.baud_combo.currentText())
         settings.setValue("encoding", self.monitor.encoding_combo.currentText())
         settings.setValue("log_directory", str(self.recording.directory))
