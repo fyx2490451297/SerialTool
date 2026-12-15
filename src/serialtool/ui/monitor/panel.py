@@ -175,8 +175,9 @@ class MonitorPanel(QFrame):
         send_row.addStretch()
         send_row = QHBoxLayout()
         self.send_layout.addLayout(send_row)
-        send_row.addWidget(self.clear_after_send)
+        send_row.setSpacing(10)
         send_row.addStretch()
+        send_row.addWidget(self.clear_after_send)
         send_row.addWidget(self.send_button)
         layout.addLayout(self.send_layout)
 

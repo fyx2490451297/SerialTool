@@ -41,6 +41,8 @@ class CommandBar(QWidget):
         self.repeat.setCheckable(True)
         self.repeat.setObjectName("pill")
         self.repeat.setEnabled(False)
+        for control in (self.interval, self.repeat):
+            control.setFixedSize(100, 34)
         layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
@@ -52,6 +54,7 @@ class CommandBar(QWidget):
         row.addWidget(self.confirm)
         row = QHBoxLayout()
         layout.addLayout(row)
+        row.setSpacing(8)
         row.addStretch()
         row.addWidget(self.interval)
         row.addWidget(self.repeat)
