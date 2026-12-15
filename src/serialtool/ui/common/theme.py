@@ -153,6 +153,8 @@ QFrame#commandPanel {{
 }}
 QFrame#commandPanel QScrollArea, QWidget#commandList {{ background: {bg_sidebar}; border: none; }}
 QFrame#monitor {{ background: {bg_monitor}; border: none; }}
+QFrame#resizeGrip {{ background: {border_hover}; border-radius: 2px; }}
+QSplitterHandle:hover QFrame#resizeGrip {{ background: {border_focus}; }}
 QFrame#divider {{ background: {border_subtle}; border: none; max-height: 1px; min-height: 1px; }}
 QFrame#vdivider {{ background: {border_subtle}; border: none; max-width: 1px; min-width: 1px; }}
 QFrame#logCard {{

@@ -51,6 +51,7 @@ class Workspace(QWidget):
     def apply_theme(self, theme):
         self.monitor.terminal.apply_theme(theme)
         icon_color = theme.icon_color
+        self.monitor.sidebar_button.setIcon(load_tinted_icon("sidebar.svg", icon_color, 16))
         self.connection.refresh_button.setIcon(load_tinted_icon("refresh.svg", icon_color, 14))
         self.monitor.plot_button.setIcon(load_tinted_icon("plot.svg", icon_color, 14))
         self.monitor.clear_button.setIcon(load_tinted_icon("clear.svg", icon_color, 14))

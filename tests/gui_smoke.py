@@ -338,13 +338,13 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     for width in (1455, 1220):
         window.resize(width, 820)
         await asyncio.sleep(0)
-        terminal_top = monitor.terminal.y()
+        terminal_top = monitor.terminal.mapTo(monitor, QPoint()).y()
         title_position = monitor.monitor_title.pos()
         bar.library.click()
         await asyncio.sleep(0)
         assert monitor.monitor_title.isVisible()
         assert monitor.monitor_title.pos() == title_position
-        assert monitor.terminal.y() == terminal_top
+        assert monitor.terminal.mapTo(monitor, QPoint()).y() == terminal_top
         row = (
             monitor.timestamps,
             monitor.autoscroll,
@@ -403,8 +403,9 @@ async def exercise_commands(window: MainWindow, root: Path) -> None:
     assert panel.isVisible() and window.monitor.isVisible()
     assert panel.geometry().left() > window.monitor.geometry().right()
     assert window.monitor.contentsRect().contains(window.monitor.pause.geometry())
-    assert window.monitor.contentsRect().contains(window.monitor.send_button.geometry())
-    assert window.monitor.contentsRect().contains(window.monitor.commands.geometry())
+    for widget in (monitor.send_button, monitor.commands, monitor.send_editor):
+        assert widget.parentWidget().rect().contains(widget.geometry())
+        assert monitor.rect().contains(QRect(widget.mapTo(monitor, QPoint()), widget.size()))
     assert window.monitor.terminal.height() > 40
     window._fit_available_area(QRect(0, 0, 1920, 1080), QMargins())
     window.resize(1440, 820)
@@ -757,7 +758,7 @@ async def exercise(window: MainWindow, directory: Path) -> None:
     window.monitor.sidebar_button.click()
     await asyncio.sleep(0)
     sidebar = window.connection.connect_button.parentWidget()
-    monitor = window.monitor.terminal.parentWidget()
+    monitor = window.monitor
     assert window.workspace.sidebar.geometry().right() < monitor.geometry().left()
     sidebar_width = sidebar.width()
     for widget in (
@@ -768,7 +769,17 @@ async def exercise(window: MainWindow, directory: Path) -> None:
         window.connection.choose_directory_button,
     ):
         assert sidebar.contentsRect().contains(widget.geometry())
-    assert window.monitor.terminal.height() > window.monitor.send_editor.height()
+    assert monitor.terminal.height() > monitor.send_editor.height()
+    assert monitor.commands.interval.size() == monitor.commands.repeat.size()
+    assert 0 < monitor.send_button.x() - monitor.clear_after_send.geometry().right() <= 12
+    handle = monitor.splitter.handle(1)
+    start = handle.rect().center()
+    before = monitor.send_editor.height()
+    QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(handle, start - QPoint(0, 40))
+    QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=start)
+    assert monitor.send_editor.height() > before
+    assert monitor.terminal.height() > monitor.send_editor.height()
     directory_text = window.connection.directory_label.toolTip()
     long_directory = "C:\\" + "long-folder-name\\" * 30 + "logs"
     window.connection.directory_label.setText(long_directory)

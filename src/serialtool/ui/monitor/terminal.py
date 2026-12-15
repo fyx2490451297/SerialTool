@@ -36,11 +36,8 @@ class Terminal(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self._log_highlighter = LogHighlighter(self.document(), self._theme.log_level_colors)
         self.setPlaceholderText(
-            "Waiting for a serial connection...\n\n"
-            '1. Select a port and baud rate, then click "Connect"\n'
-            "2. Type below and press Ctrl+Enter to send\n"
-            '3. To save logs, tick "Record log" on the left\n\n'
-            "No device? Check the driver, USB cable and Device Manager, then refresh."
+            "Serial output will appear here.\n"
+            "Choose a port and baud rate in Connection, then click Connect."
         )
 
     def apply_theme(self, theme):

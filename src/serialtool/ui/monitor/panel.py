@@ -8,7 +8,9 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
+    QWidget,
 )
 
 from serialtool.core.models import ENCODINGS
@@ -37,14 +39,21 @@ class MonitorPanel(QFrame):
         self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         top = QHBoxLayout()
         self.header.addLayout(top)
-        self.sidebar_button = make_pill("Connection", True)
+        self.sidebar_button = make_pill("", True, "Show or hide connection settings")
+        self.sidebar_button.setAccessibleName("Connection")
+        self.sidebar_button.setFixedSize(32, 32)
+        self.sidebar_button.setStyleSheet("padding: 0;")
+        top.setSpacing(10)
         top.addWidget(self.sidebar_button)
         self.monitor_title = make_label("Serial monitor", "section")
         top.addWidget(self.monitor_title)
         self.find_button = QPushButton("Find")
         self.find_button.setToolTip("Search and filter monitor lines (Ctrl+F)")
+        self.find_button.setFixedHeight(32)
+        top.addSpacing(6)
         top.addWidget(self.find_button)
         self.protocol_button = make_pill("Protocol")
+        self.protocol_button.setFixedHeight(32)
         top.addWidget(self.protocol_button)
         top.addStretch()
         self.rx_label = make_label("RX  0 B", "metric")
@@ -94,6 +103,7 @@ class MonitorPanel(QFrame):
         toolbar.setSpacing(5)
         self.options.addLayout(toolbar)
         for widget in (self.timestamps, self.autoscroll, self.wrap, self.pause):
+            widget.setFixedHeight(34)
             toolbar.addWidget(widget)
         toolbar.addStretch()
 
@@ -104,6 +114,7 @@ class MonitorPanel(QFrame):
         )
         self.clear_button = QPushButton("Clear")
         self.clear_button.setIconSize(QSize(14, 14))
+        self.clear_button.setToolTip("Clear terminal (Ctrl+L)")
         self.clear_button.clicked.connect(self.clear_terminal)
         self.export_button = QPushButton("Export")
         self.export_button.setIconSize(QSize(14, 14))
@@ -112,6 +123,7 @@ class MonitorPanel(QFrame):
         )
         self._toolbar_actions = (self.plot_button, self.clear_button, self.export_button)
         for action in self._toolbar_actions:
+            action.setFixedHeight(34)
             action.setAccessibleName(action.text())
         actions = QHBoxLayout()
         actions.setSpacing(5)
@@ -130,10 +142,37 @@ class MonitorPanel(QFrame):
             self.autoscroll,
         )
         self.display_mode.currentIndexChanged.connect(self.terminal.reset_decoders)
-        layout.addWidget(self.terminal, 1)
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(14)
+        self.terminal.setMinimumHeight(64)
+        self.splitter.addWidget(self.terminal)
+        composer = QWidget()
+        self.splitter.addWidget(composer)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.splitterMoved.connect(self._remember_editor_height)
+        self._editor_height = None
+        layout.addWidget(self.splitter, 1)
+        handle = self.splitter.handle(1)
+        handle.setToolTip("Drag to resize the send area")
+        grip = QFrame()
+        grip.setObjectName("resizeGrip")
+        grip.setFixedSize(40, 4)
+        grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        grip_layout = QHBoxLayout(handle)
+        grip_layout.setContentsMargins(0, 0, 0, 0)
+        grip_layout.addWidget(grip, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        layout = QVBoxLayout(composer)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.composer_layout = layout
         self.inspector = LogInspector(self)
         self.find_button.clicked.connect(self._find_logs)
-        for key, callback in (("Ctrl+F", self._find_logs), ("Ctrl+B", self._bookmark_line)):
+        for key, callback in (
+            ("Ctrl+F", self._find_logs),
+            ("Ctrl+B", self._bookmark_line),
+            ("Ctrl+L", self.clear_terminal),
+        ):
             action = QAction(self)
             action.setShortcut(QKeySequence(key))
             action.triggered.connect(callback)
@@ -144,9 +183,9 @@ class MonitorPanel(QFrame):
         self.send_editor = QPlainTextEdit()
         self.send_editor.setObjectName("sendEditor")
         self.send_editor.setPlaceholderText("Enter text, or in HEX mode e.g. 01 A0 FF ...")
-        self.send_editor.setFixedHeight(104)
+        self.send_editor.setMinimumHeight(42)
         self.send_editor.setToolTip("Save templates with ${name} parameters via Commands")
-        layout.addWidget(self.send_editor)
+        layout.addWidget(self.send_editor, 1)
         self.send_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         send_row = QHBoxLayout()
         self.send_layout.addLayout(send_row)
@@ -168,6 +207,7 @@ class MonitorPanel(QFrame):
         )
         self.clear_after_send = QCheckBox("Clear after send")
         self.send_button = QPushButton("Send  Ctrl+Enter")
+        self.send_button.setFixedHeight(34)
         self.send_button.setObjectName("primary")
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         send_row.addWidget(self.send_mode)
@@ -180,6 +220,9 @@ class MonitorPanel(QFrame):
         send_row.addWidget(self.clear_after_send)
         send_row.addWidget(self.send_button)
         layout.addLayout(self.send_layout)
+
+    def _remember_editor_height(self):
+        self._editor_height = self.send_editor.height()
 
     def fit_controls(self, width, height):
         stacked = width < 580
@@ -194,9 +237,19 @@ class MonitorPanel(QFrame):
         margins = (8, 6, 8, 6) if stacked else (inset, 18, inset, 16)
         self.layout().setContentsMargins(*margins)
         self.layout().setSpacing(5 if stacked else 12)
-        self.send_editor.setFixedHeight(
-            42 if stacked and height < 510 else 68 if height < 614 else 104
-        )
+        self.composer_layout.setSpacing(5 if stacked else 10)
+        compact = height < 614
+        mode = (stacked, compact)
+        if getattr(self, "_composer_mode", None) != mode:
+            self._composer_mode = mode
+            self.commands.layout().activate()
+            self.composer_layout.activate()
+            default_height = 42 if stacked and compact else 68 if compact else 104
+            editor_height = self._editor_height or default_height
+            controls = (
+                self.composer_layout.minimumSize().height() - self.send_editor.minimumHeight()
+            )
+            self.splitter.setSizes([height, controls + editor_height])
         # Keep the terminal at the same height when the right panel opens.
         # Compress labels before resorting to extra rows on small displays.
         mode = (stacked, icons_only)

@@ -41,6 +41,8 @@ class CommandBar(QWidget):
         self.repeat.setCheckable(True)
         self.repeat.setObjectName("pill")
         self.repeat.setEnabled(False)
+        self.library.setFixedHeight(34)
+        self.recent.setFixedHeight(34)
         for control in (self.interval, self.repeat):
             control.setFixedSize(100, 34)
         layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
